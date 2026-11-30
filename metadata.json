@@ -1,0 +1,6 @@
+{
+  "name": "Kora Mercado — Comercio Automatizado",
+  "description": "Plataforma de comercio electrónico automatizado para Costa Rica con tienda personalizable, videos comerciales, SINPE Móvil, recompensas, gamificación para vendedores y asistente de IA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
