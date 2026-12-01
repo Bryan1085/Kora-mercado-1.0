@@ -1,33 +1,64 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
   Heart,
+  MessageCircle,
   Pause,
   Play,
   Plus,
+  Send,
   Share2,
+  ShieldAlert,
   ShoppingBag,
   Upload,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import { collection, onSnapshot } from 'firebase/firestore';
+import { db } from '../firebase';
 import { useStore } from '../context/StoreContext';
+import type { SocialComment } from '../types';
 import { formatPrice, safeUrl } from '../utils/format';
+import { checkProhibitedContent, PROHIBITED_CATEGORIES_NOTICE } from '../utils/moderation';
 
-export function VideoFeedView() {
+interface VideoFeedViewProps {
+  embedded?: boolean;
+}
+
+function getTimeMs(val: unknown): number {
+  if (!val) return 0;
+  if (val instanceof Date) return val.getTime();
+  if (typeof val === 'object' && val !== null && 'toMillis' in val && typeof (val as { toMillis: () => number }).toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  return 0;
+}
+
+export function VideoFeedView({ embedded = false }: VideoFeedViewProps) {
   const {
     videos,
     products,
+    stores,
     currency,
     config,
     user,
     myStore,
+    myStores,
     isAdmin,
+    likedVideoIds,
+    toggleVideoLike,
+    fallbackCommentsByTarget,
+    addVideoComment,
+    openChatWithStore,
+    openChatWithSeller,
     addToCart,
     setCartOpen,
     setSelectedProduct,
+    setSelectedStoreId,
+    setActiveView,
     setShareTarget,
     interactVideo,
     saveVideo,
@@ -37,9 +68,13 @@ export function VideoFeedView() {
   const [activeIdx, setActiveIdx] = useState(0);
   const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(true);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [commentText, setCommentText] = useState('');
+  const [submittingComment, setSubmittingComment] = useState(false);
+  const [liveComments, setLiveComments] = useState<SocialComment[]>([]);
+
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
-
   const [newTitle, setNewTitle] = useState('');
   const [newCaption, setNewCaption] = useState('');
   const [newProductId, setNewProductId] = useState(products[0]?.id || '');
@@ -47,15 +82,19 @@ export function VideoFeedView() {
   const [newPosterUrl, setNewPosterUrl] = useState('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
 
   const currentVideo = videos[activeIdx % Math.max(1, videos.length)];
   const mainProduct = currentVideo ? products.find((p) => p.id === currentVideo.productId) : undefined;
+  const videoStore = currentVideo ? stores.find((s) => s.id === currentVideo.storeId) : undefined;
   const relatedProds = currentVideo?.relatedProductIds
     ? products.filter((p) => currentVideo.relatedProductIds?.includes(p.id))
     : [];
 
   useEffect(() => {
     setPaused(false);
+    setCommentsOpen(false);
+    setCommentText('');
     if (videoRef.current) {
       videoRef.current.currentTime = 0;
       videoRef.current.play().catch(() => {});
@@ -64,6 +103,39 @@ export function VideoFeedView() {
       interactVideo(currentVideo.id, 'viewsCount');
     }
   }, [activeIdx]);
+
+  useEffect(() => {
+    if (!currentVideo?.id) {
+      setLiveComments([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      collection(db, 'videos', currentVideo.id, 'comments'),
+      (snap) => {
+        const items: SocialComment[] = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<SocialComment, 'id'>),
+        }));
+        items.sort((a, b) => getTimeMs(a.createdAt) - getTimeMs(b.createdAt));
+        setLiveComments(items);
+      },
+      () => {
+        setLiveComments([]);
+      }
+    );
+    return unsub;
+  }, [currentVideo?.id]);
+
+  const comments = useMemo(() => {
+    if (!currentVideo) return [];
+    const localFallback = fallbackCommentsByTarget[`video:${currentVideo.id}`] || [];
+    if (liveComments.length === 0) return localFallback;
+    if (localFallback.length === 0) return liveComments;
+    const seen = new Set(liveComments.map((c) => c.id));
+    return [...liveComments, ...localFallback.filter((c) => !seen.has(c.id))];
+  }, [liveComments, fallbackCommentsByTarget, currentVideo]);
+
+  const isLiked = currentVideo ? likedVideoIds.includes(currentVideo.id) : false;
 
   const togglePlay = () => {
     if (!videoRef.current) {
@@ -77,6 +149,26 @@ export function VideoFeedView() {
       videoRef.current.pause();
       setPaused(true);
     }
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartYRef.current = e.targetTouches[0].clientY;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartYRef.current === null || videos.length <= 1) {
+      touchStartYRef.current = null;
+      return;
+    }
+    const diffY = touchStartYRef.current - e.changedTouches[0].clientY;
+    if (Math.abs(diffY) > 55) {
+      if (diffY > 0) {
+        setActiveIdx((i) => (i + 1) % videos.length);
+      } else {
+        setActiveIdx((i) => (i - 1 + videos.length) % videos.length);
+      }
+    }
+    touchStartYRef.current = null;
   };
 
   const handleVideoFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -108,8 +200,14 @@ export function VideoFeedView() {
     }
   };
 
+  const reelModeration = checkProhibitedContent([newTitle, newCaption]);
+
   const handleCreateVideo = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!reelModeration.allowed) {
+      pushToast('error', reelModeration.message || 'Reel bloqueado por políticas de Kora Mercado.');
+      return;
+    }
     const linked = products.find((p) => p.id === newProductId) || products[0];
     if (!linked || !newTitle.trim() || !newVideoUrl.trim()) {
       pushToast('error', 'Completa el título, el video y el producto asociado.');
@@ -133,36 +231,83 @@ export function VideoFeedView() {
     setActiveIdx(videos.length);
   };
 
-  if (!currentVideo) return null;
+  const handleCommentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentVideo || !commentText.trim() || submittingComment) return;
+    setSubmittingComment(true);
+    const ok = await addVideoComment(currentVideo.id, commentText);
+    if (ok) {
+      setCommentText('');
+    }
+    setSubmittingComment(false);
+  };
 
-  return (
-    <main className="max-w-[1380px] mx-auto px-4 sm:px-6 py-6 space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="font-display text-2xl font-bold text-zinc-900 dark:text-zinc-100">
-            Videos comerciales
-          </h1>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Explora productos en formato vertical y agrégalos al carrito sin salir del reproductor.
-          </p>
-        </div>
+  const handleMessageSeller = () => {
+    if (videoStore) {
+      void openChatWithStore(
+        videoStore,
+        `Hola, vi su reel "${currentVideo?.title || ''}" en Kora Mercado y quiero más información.`,
+        mainProduct
+      );
+    } else if (mainProduct) {
+      void openChatWithSeller(mainProduct);
+    }
+  };
 
-        {(myStore || isAdmin) && (
+  const canUploadReel = Boolean(user && (myStores.length > 0 || myStore || isAdmin));
+
+  if (!currentVideo) {
+    return (
+      <div className="p-10 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 text-center space-y-3">
+        <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+          Todavía no hay reels publicados
+        </p>
+        {canUploadReel && (
           <button
             type="button"
             onClick={() => setUploadOpen(true)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>Subir video de producto</span>
+            <span>Publicar primer reel</span>
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  const content = (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="font-display text-xl sm:text-2xl font-bold text-zinc-900 dark:text-zinc-100">
+            Reels comerciales
+          </h2>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            Desliza en vertical, dale me gusta, comenta o compra directo desde cada reel.
+          </p>
+        </div>
+
+        {canUploadReel && (
+          <button
+            type="button"
+            onClick={() => setUploadOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Subir reel</span>
           </button>
         )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Vertical Video Player */}
+        {/* Vertical Reels Player */}
         <div className="lg:col-span-5 flex justify-center">
-          <div className="relative w-full max-w-[390px] aspect-[9/16] rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-200 dark:border-zinc-800 shadow-xl">
+          <div
+            onTouchStart={handleTouchStart}
+            onTouchEnd={handleTouchEnd}
+            className="relative w-full max-w-[390px] aspect-[9/16] rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-200 dark:border-zinc-800 shadow-xl select-none"
+          >
             {safeUrl(currentVideo.videoUrl) ? (
               <video
                 ref={videoRef}
@@ -188,18 +333,47 @@ export function VideoFeedView() {
               </div>
             )}
 
-            <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/30 pointer-events-none" />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/35 pointer-events-none" />
 
-            {/* Top controls */}
-            <div className="absolute top-4 left-4 right-4 flex items-center justify-between text-white">
-              <span className="text-xs font-mono-num bg-black/50 px-2.5 py-1 rounded-md backdrop-blur-sm">
-                {activeIdx + 1} / {videos.length}
-              </span>
-              <div className="flex items-center gap-2">
+            {/* Top bar: Store Identity & Playback Controls */}
+            <div className="absolute top-3.5 left-3.5 right-3.5 flex items-center justify-between gap-2 text-white">
+              {videoStore ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedStoreId(videoStore.id);
+                    setActiveView('store');
+                  }}
+                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-full bg-black/50 backdrop-blur-sm hover:bg-black/70 min-w-0 cursor-pointer"
+                >
+                  {videoStore.logoUrl ? (
+                    <img
+                      src={safeUrl(videoStore.logoUrl)}
+                      alt={videoStore.name}
+                      referrerPolicy="no-referrer"
+                      className="w-6 h-6 rounded-full object-cover shrink-0"
+                    />
+                  ) : (
+                    <div className="w-6 h-6 rounded-full bg-teal-600 flex items-center justify-center text-[11px] font-bold shrink-0">
+                      {videoStore.name.slice(0, 1).toUpperCase()}
+                    </div>
+                  )}
+                  <span className="text-xs font-semibold truncate">{videoStore.name}</span>
+                </button>
+              ) : (
+                <span className="text-xs font-mono-num bg-black/50 px-2.5 py-1 rounded-md backdrop-blur-sm">
+                  {activeIdx + 1} / {videos.length}
+                </span>
+              )}
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[11px] font-mono-num bg-black/50 px-2 py-1 rounded-md backdrop-blur-sm">
+                  {activeIdx + 1}/{videos.length}
+                </span>
                 <button
                   type="button"
                   onClick={togglePlay}
-                  aria-label={paused ? 'Reanudar video' : 'Pausar video'}
+                  aria-label={paused ? 'Reanudar reel' : 'Pausar reel'}
                   className="w-9 h-9 rounded-full bg-black/50 backdrop-blur-sm flex items-center justify-center cursor-pointer"
                 >
                   {paused ? <Play className="w-4 h-4 fill-current" /> : <Pause className="w-4 h-4" />}
@@ -215,58 +389,98 @@ export function VideoFeedView() {
               </div>
             </div>
 
-            {/* Right vertical rail actions */}
-            <div className="absolute right-3 bottom-36 flex flex-col items-center gap-3 text-white">
+            {/* Right vertical social rail */}
+            <div className="absolute right-3 bottom-32 flex flex-col items-center gap-2.5 text-white z-10">
               <button
                 type="button"
                 onClick={() => setActiveIdx((i) => (i - 1 + videos.length) % videos.length)}
-                aria-label="Video anterior"
-                className="w-10 h-10 rounded-full bg-black/50 hover:bg-black/75 flex items-center justify-center cursor-pointer"
+                aria-label="Reel anterior"
+                className="w-9 h-9 rounded-full bg-black/50 hover:bg-black/75 flex items-center justify-center cursor-pointer"
               >
-                <ChevronUp className="w-5 h-5" />
+                <ChevronUp className="w-4 h-4" />
               </button>
               <button
                 type="button"
                 onClick={() => setActiveIdx((i) => (i + 1) % videos.length)}
-                aria-label="Siguiente video"
-                className="w-10 h-10 rounded-full bg-black/50 hover:bg-black/75 flex items-center justify-center cursor-pointer"
+                aria-label="Siguiente reel"
+                className="w-9 h-9 rounded-full bg-black/50 hover:bg-black/75 flex items-center justify-center cursor-pointer"
               >
-                <ChevronDown className="w-5 h-5" />
+                <ChevronDown className="w-4 h-4" />
               </button>
               <button
                 type="button"
-                onClick={() => interactVideo(currentVideo.id, 'likesCount')}
+                onClick={() => void toggleVideoLike(currentVideo.id)}
+                aria-label={isLiked ? 'Quitar Me gusta' : 'Dar Me gusta al reel'}
                 className="flex flex-col items-center gap-0.5 cursor-pointer"
               >
-                <span className="w-10 h-10 rounded-full bg-black/50 flex items-center justify-center">
-                  <Heart className="w-4 h-4" />
+                <span
+                  className={`w-10 h-10 rounded-full bg-black/55 hover:bg-black/75 flex items-center justify-center transition-colors ${
+                    isLiked ? 'text-rose-500' : 'text-white'
+                  }`}
+                >
+                  <Heart className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`} />
                 </span>
-                <span className="text-[11px] font-mono-num">{currentVideo.likesCount}</span>
+                <span className="text-[11px] font-mono-num">{currentVideo.likesCount || 0}</span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setCommentsOpen((prev) => !prev)}
+                aria-label="Comentarios del reel"
+                className="flex flex-col items-center gap-0.5 cursor-pointer"
+              >
+                <span
+                  className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
+                    commentsOpen ? 'bg-teal-600 text-white' : 'bg-black/55 hover:bg-black/75 text-white'
+                  }`}
+                >
+                  <MessageCircle className="w-4 h-4" />
+                </span>
+                <span className="text-[11px] font-mono-num">{comments.length}</span>
+              </button>
+
+              {(videoStore || mainProduct) && (
+                <button
+                  type="button"
+                  onClick={handleMessageSeller}
+                  aria-label="Enviar mensaje al vendedor"
+                  title="Enviar mensaje al vendedor"
+                  className="flex flex-col items-center gap-0.5 cursor-pointer"
+                >
+                  <span className="w-10 h-10 rounded-full bg-black/55 hover:bg-teal-600 flex items-center justify-center transition-colors">
+                    <Send className="w-4 h-4" />
+                  </span>
+                  <span className="text-[10px]">Chat</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
                   interactVideo(currentVideo.id, 'sharesCount');
                   if (mainProduct) setShareTarget({ type: 'product', product: mainProduct });
                 }}
+                aria-label="Compartir reel"
                 className="flex flex-col items-center gap-0.5 cursor-pointer"
               >
-                <span className="w-10 h-10 rounded-full bg-black/50 flex items-center justify-center">
+                <span className="w-10 h-10 rounded-full bg-black/55 hover:bg-black/75 flex items-center justify-center">
                   <Share2 className="w-4 h-4" />
                 </span>
-                <span className="text-[11px] font-mono-num">{currentVideo.sharesCount}</span>
+                <span className="text-[11px] font-mono-num">{currentVideo.sharesCount || 0}</span>
               </button>
             </div>
 
             {/* Bottom Product Overlay */}
-            <div className="absolute bottom-4 left-4 right-16 space-y-3 text-white">
+            <div className="absolute bottom-4 left-4 right-16 space-y-2.5 text-white">
               <div className="space-y-1">
-                <h2 className="text-base font-bold leading-snug">{currentVideo.title}</h2>
-                {currentVideo.caption && <p className="text-xs text-zinc-300 line-clamp-2">{currentVideo.caption}</p>}
+                <h3 className="text-sm sm:text-base font-bold leading-snug">{currentVideo.title}</h3>
+                {currentVideo.caption && (
+                  <p className="text-xs text-zinc-200 line-clamp-2">{currentVideo.caption}</p>
+                )}
               </div>
 
               {mainProduct && (
-                <div className="p-3 rounded-xl bg-black/65 backdrop-blur-md border border-white/15 space-y-2.5">
+                <div className="p-3 rounded-xl bg-black/65 backdrop-blur-md border border-white/15 space-y-2">
                   <div
                     onClick={() => setSelectedProduct(mainProduct)}
                     className="flex items-center justify-between gap-2 cursor-pointer"
@@ -285,7 +499,7 @@ export function VideoFeedView() {
                       type="button"
                       disabled={mainProduct.stock <= 0}
                       onClick={() => addToCart(mainProduct, 1)}
-                      className="inline-flex items-center justify-center gap-1 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-medium cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-medium cursor-pointer whitespace-nowrap"
                     >
                       <ShoppingBag className="w-3.5 h-3.5" />
                       <span>Al carrito</span>
@@ -297,7 +511,7 @@ export function VideoFeedView() {
                         await addToCart(mainProduct, 1);
                         setCartOpen(true);
                       }}
-                      className="py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
+                      className="py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                     >
                       Comprar ya
                     </button>
@@ -305,14 +519,81 @@ export function VideoFeedView() {
                 </div>
               )}
             </div>
+
+            {/* Slide-up Reel Comments Sheet inside Player (mobile-friendly & accessible) */}
+            {commentsOpen && (
+              <div className="absolute inset-x-0 bottom-0 h-[62%] bg-white dark:bg-[#16181A] text-zinc-900 dark:text-zinc-100 rounded-t-2xl border-t border-zinc-200 dark:border-zinc-800 flex flex-col z-30 shadow-2xl">
+                <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
+                  <span className="text-xs font-bold">Comentarios del reel ({comments.length})</span>
+                  <button
+                    type="button"
+                    onClick={() => setCommentsOpen(false)}
+                    aria-label="Cerrar comentarios"
+                    className="p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
+                  {comments.length === 0 ? (
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 text-center py-6">
+                      Sé la primera persona en comentar este reel.
+                    </p>
+                  ) : (
+                    comments.map((c) => (
+                      <div key={c.id} className="flex items-start gap-2 text-xs">
+                        {c.authorPhoto ? (
+                          <img
+                            src={safeUrl(c.authorPhoto)}
+                            alt={c.authorName}
+                            referrerPolicy="no-referrer"
+                            className="w-6 h-6 rounded-full object-cover shrink-0 mt-0.5"
+                          />
+                        ) : (
+                          <div className="w-6 h-6 rounded-full bg-zinc-200 dark:bg-zinc-800 flex items-center justify-center text-[10px] font-bold shrink-0 mt-0.5">
+                            {(c.authorName || 'C').slice(0, 1).toUpperCase()}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1 bg-zinc-50 dark:bg-zinc-900 rounded-xl px-2.5 py-1.5">
+                          <span className="font-semibold mr-1.5">{c.authorName}</span>
+                          <span className="text-zinc-700 dark:text-zinc-300 break-words">{c.text}</span>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <form
+                  onSubmit={handleCommentSubmit}
+                  className="p-3 border-t border-zinc-200 dark:border-zinc-800 flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={commentText}
+                    onChange={(e) => setCommentText(e.target.value)}
+                    maxLength={600}
+                    placeholder="Escribe un comentario..."
+                    className="flex-1 min-w-0 px-3 py-2 min-h-[40px] rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs focus:outline-none focus:border-teal-700"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!commentText.trim() || submittingComment}
+                    className="px-3.5 py-2 min-h-[40px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold disabled:opacity-40 whitespace-nowrap cursor-pointer"
+                  >
+                    Publicar
+                  </button>
+                </form>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Right: Playlist & Related Products */}
+        {/* Right: Reels Playlist, Live Comments Preview & Related Products */}
         <div className="lg:col-span-7 space-y-6">
-          <div className="p-5 rounded-xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 space-y-4">
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 space-y-4">
             <h3 className="font-display text-lg font-bold text-zinc-900 dark:text-zinc-100">
-              Todos los videos ({videos.length})
+              Todos los reels ({videos.length})
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {videos.map((v, idx) => (
@@ -335,7 +616,7 @@ export function VideoFeedView() {
                   <div className="min-w-0 space-y-1">
                     <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 line-clamp-2">{v.title}</p>
                     <p className="text-[11px] text-zinc-500 font-mono-num">
-                      {v.viewsCount} vistas · {v.likesCount} me gusta
+                      {v.viewsCount || 0} vistas · {v.likesCount || 0} me gusta
                     </p>
                   </div>
                 </button>
@@ -343,10 +624,62 @@ export function VideoFeedView() {
             </div>
           </div>
 
+          {/* Desktop Quick Comments Box for current reel */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-base font-bold text-zinc-900 dark:text-zinc-100">
+                Comentarios en este reel ({comments.length})
+              </h3>
+              {(videoStore || mainProduct) && (
+                <button
+                  type="button"
+                  onClick={handleMessageSeller}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg bg-teal-700/10 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 text-xs font-semibold hover:bg-teal-700/20 whitespace-nowrap cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Mensaje al vendedor</span>
+                </button>
+              )}
+            </div>
+
+            {comments.length > 0 ? (
+              <div className="max-h-40 overflow-y-auto space-y-2 pr-1">
+                {comments.map((c) => (
+                  <div key={c.id} className="flex items-start gap-2 text-xs">
+                    <span className="font-semibold text-zinc-900 dark:text-zinc-100 shrink-0">{c.authorName}:</span>
+                    <span className="text-zinc-700 dark:text-zinc-300 break-words">{c.text}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Aún no hay comentarios en este reel. Escribe el primero abajo.
+              </p>
+            )}
+
+            <form onSubmit={handleCommentSubmit} className="flex items-center gap-2">
+              <input
+                type="text"
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                maxLength={600}
+                placeholder="Comentar este reel..."
+                className="flex-1 min-w-0 px-3 py-2 min-h-[40px] rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs focus:outline-none focus:border-teal-700"
+              />
+              <button
+                type="submit"
+                disabled={!commentText.trim() || submittingComment}
+                className="px-4 py-2 min-h-[40px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold disabled:opacity-40 whitespace-nowrap cursor-pointer"
+              >
+                Comentar
+              </button>
+            </form>
+          </div>
+
           {relatedProds.length > 0 && (
-            <div className="p-5 rounded-xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 space-y-4">
+            <div className="p-5 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 space-y-4">
               <h3 className="font-display text-lg font-bold text-zinc-900 dark:text-zinc-100">
-                Productos relacionados en este video
+                Productos relacionados en este reel
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {relatedProds.map((rp) => (
@@ -387,7 +720,7 @@ export function VideoFeedView() {
         </div>
       </div>
 
-      {/* Upload Video Modal */}
+      {/* Upload Reel Modal */}
       {uploadOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
           <form
@@ -395,11 +728,23 @@ export function VideoFeedView() {
             className="w-full max-w-lg bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 space-y-4"
           >
             <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-3">
-              <h3 className="font-display text-lg font-bold">Publicar video comercial</h3>
-              <button type="button" onClick={() => setUploadOpen(false)} className="p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800">
+              <h3 className="font-display text-lg font-bold">Publicar reel comercial</h3>
+              <button type="button" onClick={() => setUploadOpen(false)} className="p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {!reelModeration.allowed ? (
+              <div className="p-2.5 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                <p className="leading-relaxed font-medium">{reelModeration.message}</p>
+              </div>
+            ) : (
+              <div className="p-2.5 rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <p className="leading-relaxed">{PROHIBITED_CATEGORIES_NOTICE}</p>
+              </div>
+            )}
 
             <div className="space-y-3">
               <div>
@@ -418,7 +763,7 @@ export function VideoFeedView() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium mb-1">Título del video</label>
+                <label className="block text-xs font-medium mb-1">Título del reel</label>
                 <input
                   type="text"
                   required
@@ -467,7 +812,7 @@ export function VideoFeedView() {
               <button
                 type="button"
                 onClick={() => setUploadOpen(false)}
-                className="px-4 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium"
+                className="px-4 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium cursor-pointer"
               >
                 Cancelar
               </button>
@@ -476,12 +821,18 @@ export function VideoFeedView() {
                 disabled={uploadingFile || !newVideoUrl}
                 className="px-5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
               >
-                Publicar video
+                Publicar reel
               </button>
             </div>
           </form>
         </div>
       )}
-    </main>
+    </>
   );
+
+  if (embedded) {
+    return <section className="space-y-6">{content}</section>;
+  }
+
+  return <main className="max-w-[1380px] mx-auto px-4 sm:px-6 py-6 space-y-6">{content}</main>;
 }

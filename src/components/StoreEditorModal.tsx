@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Store as StoreIcon, X } from 'lucide-react';
+import { AlertTriangle, ShieldAlert, Store as StoreIcon, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { SELLER_PRODUCT_TYPES } from '../data/defaults';
 import { MAX_LENGTHS, type Store } from '../types';
+import { checkProhibitedContent, PROHIBITED_CATEGORIES_NOTICE } from '../utils/moderation';
 
 interface StoreEditorModalProps {
   open: boolean;
@@ -89,6 +90,13 @@ export function StoreEditorModal({ open, store, onClose, onSaved }: StoreEditorM
 
   if (!open) return null;
 
+  const resolvedNiche =
+    nicheOption === 'Otro'
+      ? customNiche.trim() || 'Artículos en general'
+      : nicheOption;
+
+  const moderationCheck = checkProhibitedContent([name, description, resolvedNiche]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
@@ -99,10 +107,10 @@ export function StoreEditorModal({ open, store, onClose, onSaved }: StoreEditorM
       return;
     }
 
-    const resolvedNiche =
-      nicheOption === 'Otro'
-        ? customNiche.trim() || 'Artículos en general'
-        : nicheOption;
+    if (!moderationCheck.allowed) {
+      pushToast('error', moderationCheck.message || 'Contenido restringido por política de la plataforma.');
+      return;
+    }
 
     setSaving(true);
     try {
@@ -189,6 +197,18 @@ export function StoreEditorModal({ open, store, onClose, onSaved }: StoreEditorM
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 overflow-y-auto space-y-4">
+          {!moderationCheck.allowed ? (
+            <div className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2.5">
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+              <p className="leading-relaxed font-medium">{moderationCheck.message}</p>
+            </div>
+          ) : (
+            <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <p className="leading-relaxed">{PROHIBITED_CATEGORIES_NOTICE}</p>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">

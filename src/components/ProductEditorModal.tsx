@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Image as ImageIcon, Megaphone, Sparkles, Upload, X } from 'lucide-react';
+import { AlertTriangle, Image as ImageIcon, Megaphone, ShieldAlert, Sparkles, Upload, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { Product, ProductCondition, Store } from '../types';
 import { safeUrl } from '../utils/format';
+import { checkProhibitedContent, PROHIBITED_CATEGORIES_NOTICE } from '../utils/moderation';
 import { PhotoStudioModal } from './PhotoStudioModal';
 
 interface ProductEditorModalProps {
@@ -15,6 +16,9 @@ export function ProductEditorModal({ product, activeStore, onClose }: ProductEdi
   const { saveProduct, pushToast, adSettings, createStoreAd } = useStore();
 
   const [draft, setDraft] = useState<Partial<Product> | null>(product);
+  const [priceText, setPriceText] = useState('');
+  const [stockText, setStockText] = useState('');
+  const [salePriceText, setSalePriceText] = useState('');
   const [showAdvancedProd, setShowAdvancedProd] = useState(false);
   const [promoteAsAd, setPromoteAsAd] = useState(false);
   const [adPlanId, setAdPlanId] = useState<string>(adSettings.plans[0]?.id || '');
@@ -27,6 +31,15 @@ export function ProductEditorModal({ product, activeStore, onClose }: ProductEdi
 
   useEffect(() => {
     setDraft(product);
+    if (product?.id) {
+      setPriceText(product.price !== undefined && product.price !== null ? String(product.price) : '');
+      setStockText(product.stock !== undefined && product.stock !== null ? String(product.stock) : '');
+      setSalePriceText(product.salePrice && product.salePrice > 0 ? String(product.salePrice) : '');
+    } else {
+      setPriceText(product?.price && product.price > 0 ? String(product.price) : '');
+      setStockText(product?.stock && product.stock > 0 ? String(product.stock) : '');
+      setSalePriceText(product?.salePrice && product.salePrice > 0 ? String(product.salePrice) : '');
+    }
     setShowAdvancedProd(false);
     setPromoteAsAd(false);
     setAdPlanId(adSettings.plans[0]?.id || '');
@@ -35,6 +48,19 @@ export function ProductEditorModal({ product, activeStore, onClose }: ProductEdi
   }, [product, adSettings.plans]);
 
   if (!draft) return null;
+
+  const sanitizeDecimalInput = (raw: string) =>
+    raw.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
+
+  const sanitizeIntegerInput = (raw: string) => raw.replace(/\D/g, '');
+
+  const moderationCheck = checkProhibitedContent([
+    draft.name,
+    draft.shortDescription,
+    draft.description,
+    draft.category,
+    draft.brand,
+  ]);
 
   const handleUploadAsset = async (file: File, onDone: (url: string) => void) => {
     const reader = new FileReader();
@@ -105,9 +131,45 @@ export function ProductEditorModal({ product, activeStore, onClose }: ProductEdi
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!draft || saving) return;
+
+    if (!moderationCheck.allowed) {
+      pushToast('error', moderationCheck.message || 'Artículo no permitido en Kora Mercado.');
+      return;
+    }
+
+    if ((draft.images || []).length === 0) {
+      pushToast('error', 'Agrega al menos una foto real de tu artículo o servicio.');
+      return;
+    }
+
+    const parsedPrice = Number(priceText);
+    if (!priceText.trim() || !Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      pushToast('error', 'Ingresa un precio válido.');
+      return;
+    }
+
+    const parsedStock = Number(stockText);
+    if (!stockText.trim() || !Number.isFinite(parsedStock) || parsedStock < 0) {
+      pushToast('error', 'Ingresa la cantidad disponible.');
+      return;
+    }
+
+    const parsedSalePrice = salePriceText.trim() ? Number(salePriceText) : 0;
+    if (salePriceText.trim() && (!Number.isFinite(parsedSalePrice) || parsedSalePrice < 0)) {
+      pushToast('error', 'Ingresa un precio de oferta válido.');
+      return;
+    }
+
+    const payload: Partial<Product> = {
+      ...draft,
+      price: parsedPrice,
+      stock: Math.max(0, Math.floor(parsedStock)),
+      salePrice: parsedSalePrice,
+    };
+
     setSaving(true);
     try {
-      const savedId = await saveProduct(draft);
+      const savedId = await saveProduct(payload);
       if (promoteAsAd && savedId) {
         const plan = adSettings.plans.find((p) => p.id === adPlanId) || adSettings.plans[0];
         if (plan) {
@@ -170,6 +232,19 @@ export function ProductEditorModal({ product, activeStore, onClose }: ProductEdi
           </div>
 
           <div className="space-y-4 text-xs">
+            {/* Política de artículos prohibidos */}
+            {!moderationCheck.allowed ? (
+              <div className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 flex items-start gap-2.5">
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                <p className="leading-relaxed font-medium">{moderationCheck.message}</p>
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <p className="leading-relaxed">{PROHIBITED_CATEGORIES_NOTICE}</p>
+              </div>
+            )}
+
             {/* Fotos */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -286,11 +361,12 @@ export function ProductEditorModal({ product, activeStore, onClose }: ProductEdi
               <div>
                 <label className="block font-semibold mb-1">Precio (₡)</label>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="decimal"
                   required
-                  min={0}
-                  value={draft.price ?? 0}
-                  onChange={(e) => setDraft({ ...draft, price: Number(e.target.value) })}
+                  value={priceText}
+                  onChange={(e) => setPriceText(sanitizeDecimalInput(e.target.value))}
+                  placeholder="Ej. 15000"
                   className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm font-price"
                 />
               </div>
@@ -299,11 +375,12 @@ export function ProductEditorModal({ product, activeStore, onClose }: ProductEdi
                   {draft.condition === 'servicio' ? 'Cupos disponibles' : 'Cantidad disponible'}
                 </label>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="numeric"
                   required
-                  min={0}
-                  value={draft.stock ?? 0}
-                  onChange={(e) => setDraft({ ...draft, stock: Number(e.target.value) })}
+                  value={stockText}
+                  onChange={(e) => setStockText(sanitizeIntegerInput(e.target.value))}
+                  placeholder="Ej. 5"
                   className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm font-price"
                 />
               </div>
@@ -362,10 +439,11 @@ export function ProductEditorModal({ product, activeStore, onClose }: ProductEdi
                 <div>
                   <label className="block font-semibold mb-1">Precio de oferta (₡)</label>
                   <input
-                    type="number"
-                    min={0}
-                    value={draft.salePrice ?? 0}
-                    onChange={(e) => setDraft({ ...draft, salePrice: Number(e.target.value) })}
+                    type="text"
+                    inputMode="decimal"
+                    value={salePriceText}
+                    onChange={(e) => setSalePriceText(sanitizeDecimalInput(e.target.value))}
+                    placeholder="Opcional"
                     className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-price"
                   />
                 </div>

@@ -41,10 +41,22 @@ export function DeveloperPanel() {
   const [inviting, setInviting] = useState(false);
 
   const [cfgDraft, setCfgDraft] = useState<PlatformConfig>(config);
+  const [cfgTextDraft, setCfgTextDraft] = useState({
+    platformCommissionPct: String(config.platformCommissionPct),
+    rewardsFundPct: String(config.rewardsFundPct),
+    usdExchangeRate: String(config.usdExchangeRate),
+    slideIntervalMs: String(config.slideIntervalMs),
+  });
   const [savingCfg, setSavingCfg] = useState(false);
 
   useEffect(() => {
     setCfgDraft(config);
+    setCfgTextDraft({
+      platformCommissionPct: String(config.platformCommissionPct),
+      rewardsFundPct: String(config.rewardsFundPct),
+      usdExchangeRate: String(config.usdExchangeRate),
+      slideIntervalMs: String(config.slideIntervalMs),
+    });
   }, [config]);
 
   if (!user) {
@@ -108,7 +120,13 @@ export function DeveloperPanel() {
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingCfg(true);
-    await savePlatformConfig(cfgDraft);
+    await savePlatformConfig({
+      ...cfgDraft,
+      platformCommissionPct: Math.min(50, Math.max(0, Number(cfgTextDraft.platformCommissionPct || 0))),
+      rewardsFundPct: Math.min(100, Math.max(0, Number(cfgTextDraft.rewardsFundPct || 0))),
+      usdExchangeRate: Math.max(1, Number(cfgTextDraft.usdExchangeRate || 505)),
+      slideIntervalMs: Math.min(30000, Math.max(2000, Math.floor(Number(cfgTextDraft.slideIntervalMs || 5500)))),
+    });
     setSavingCfg(false);
   };
 
@@ -135,7 +153,7 @@ export function DeveloperPanel() {
           className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold border border-white/15 cursor-pointer"
         >
           <RefreshCw className="w-3.5 h-3.5" />
-          <span>Sincronizar catálogo base</span>
+          <span>Limpiar datos de prueba</span>
         </button>
       </div>
 
@@ -348,49 +366,64 @@ export function DeveloperPanel() {
             <div>
               <label className="block font-semibold mb-1">Comisión plataforma (%)</label>
               <input
-                type="number"
-                min={0}
-                max={50}
-                step={0.5}
-                value={cfgDraft.platformCommissionPct}
+                type="text"
+                inputMode="decimal"
+                value={cfgTextDraft.platformCommissionPct}
                 onChange={(e) =>
-                  setCfgDraft((c) => ({ ...c, platformCommissionPct: Number(e.target.value) }))
+                  setCfgTextDraft((prev) => ({
+                    ...prev,
+                    platformCommissionPct: e.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1'),
+                  }))
                 }
+                placeholder="Ej. 5"
                 className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-sm font-mono-num"
               />
             </div>
             <div>
               <label className="block font-semibold mb-1">Fondo recompensas (%)</label>
               <input
-                type="number"
-                min={0}
-                max={100}
-                step={1}
-                value={cfgDraft.rewardsFundPct}
-                onChange={(e) => setCfgDraft((c) => ({ ...c, rewardsFundPct: Number(e.target.value) }))}
+                type="text"
+                inputMode="decimal"
+                value={cfgTextDraft.rewardsFundPct}
+                onChange={(e) =>
+                  setCfgTextDraft((prev) => ({
+                    ...prev,
+                    rewardsFundPct: e.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1'),
+                  }))
+                }
+                placeholder="Ej. 3"
                 className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-sm font-mono-num"
               />
             </div>
             <div>
               <label className="block font-semibold mb-1">Tipo de cambio (₡ / $1)</label>
               <input
-                type="number"
-                min={1}
-                step={1}
-                value={cfgDraft.usdExchangeRate}
-                onChange={(e) => setCfgDraft((c) => ({ ...c, usdExchangeRate: Number(e.target.value) }))}
+                type="text"
+                inputMode="decimal"
+                value={cfgTextDraft.usdExchangeRate}
+                onChange={(e) =>
+                  setCfgTextDraft((prev) => ({
+                    ...prev,
+                    usdExchangeRate: e.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1'),
+                  }))
+                }
+                placeholder="Ej. 505"
                 className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-sm font-price"
               />
             </div>
             <div>
               <label className="block font-semibold mb-1">Velocidad carrusel (ms)</label>
               <input
-                type="number"
-                min={2000}
-                max={30000}
-                step={500}
-                value={cfgDraft.slideIntervalMs}
-                onChange={(e) => setCfgDraft((c) => ({ ...c, slideIntervalMs: Number(e.target.value) }))}
+                type="text"
+                inputMode="numeric"
+                value={cfgTextDraft.slideIntervalMs}
+                onChange={(e) =>
+                  setCfgTextDraft((prev) => ({
+                    ...prev,
+                    slideIntervalMs: e.target.value.replace(/\D/g, ''),
+                  }))
+                }
+                placeholder="Ej. 5500"
                 className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-sm font-mono-num"
               />
             </div>

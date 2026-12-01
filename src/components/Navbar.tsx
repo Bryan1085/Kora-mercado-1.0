@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { BookOpen, ChevronDown, Code2, Coins, Megaphone, MessageSquare, Moon, Package, Settings, ShoppingBag, SlidersHorizontal, Store as StoreIcon, Sun, UserCheck, X } from 'lucide-react';
+import { Bell, BookOpen, ChevronDown, Code2, Coins, Megaphone, MessageSquare, Moon, Package, Settings, ShoppingBag, SlidersHorizontal, Store as StoreIcon, Sun, UserCheck, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { AppView } from '../types';
+import { NOTIFICATION_TONE_OPTIONS } from '../utils/notifications';
 import { PWAInstallButton } from './PWAComponents';
 
 export function Navbar() {
@@ -27,11 +28,17 @@ export function Navbar() {
     myStore,
     setTutorialRole,
     unreadChatCount,
+    notifications,
+    notificationPrefs,
+    setNotificationModalOpen,
   } = useStore();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [brandMenuOpen, setBrandMenuOpen] = useState(false);
 
   const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const unreadNotifCount = notifications.filter((n) => !n.read).length;
+  const currentToneLabel =
+    NOTIFICATION_TONE_OPTIONS.find((t) => t.id === notificationPrefs.tone)?.label || 'Cristal';
   const isSellerOrAdmin = Boolean(isAdmin || myStore);
 
   const navItems: Array<{ id: AppView; label: string }> = isSellerOrAdmin
@@ -262,13 +269,16 @@ export function Navbar() {
               type="button"
               aria-label="Configuración de la app"
               onClick={() => setSettingsOpen((v) => !v)}
-              className={`inline-flex items-center justify-center w-9 h-9 rounded-lg border transition-colors cursor-pointer ${
+              className={`relative inline-flex items-center justify-center w-9 h-9 rounded-lg border transition-colors cursor-pointer ${
                 settingsOpen
                   ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300'
                   : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
               }`}
             >
               <Settings className="w-4 h-4" />
+              {unreadNotifCount > 0 && (
+                <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-rose-600 ring-2 ring-white dark:ring-[#16181A]" />
+              )}
             </button>
 
             {/* Settings Dropdown */}
@@ -366,6 +376,38 @@ export function Navbar() {
                   >
                     <span>Modo {theme === 'dark' ? 'Oscuro' : 'Claro'}</span>
                     {theme === 'dark' ? <Moon className="w-3.5 h-3.5 text-teal-400" /> : <Sun className="w-3.5 h-3.5 text-amber-500" />}
+                  </button>
+                </div>
+
+                {/* Notifications preference */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">
+                    <Bell className="w-3 h-3" /> Notificaciones y tonos
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotificationModalOpen(true);
+                      setSettingsOpen(false);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <div className="text-left min-w-0">
+                      <span className="block font-semibold">
+                        {notificationPrefs.enabled ? `Activas · ${currentToneLabel}` : 'Pausadas'}
+                      </span>
+                      <span className="block text-[10px] text-zinc-500 dark:text-zinc-400 truncate">
+                        Elegir tonos, likes, vistas y mensajes
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {unreadNotifCount > 0 && (
+                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-mono-num font-bold flex items-center justify-center">
+                          {unreadNotifCount}
+                        </span>
+                      )}
+                      <Bell className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                    </div>
                   </button>
                 </div>
 

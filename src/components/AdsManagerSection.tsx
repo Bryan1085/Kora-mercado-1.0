@@ -81,9 +81,21 @@ export function AdsManagerSection({ developerMode = false }: { developerMode?: b
   // Admin Tarifas / Cobro Editor
   const [showRatesEditor, setShowRatesEditor] = useState(false);
   const [settingsDraft, setSettingsDraft] = useState<AdSettings>(adSettings);
+  const [planTextDrafts, setPlanTextDrafts] = useState<Array<{ priceCrc: string; durationDays: string }>>(() =>
+    adSettings.plans.map((p) => ({
+      priceCrc: String(p.priceCrc),
+      durationDays: String(p.durationDays),
+    }))
+  );
 
   useEffect(() => {
     setSettingsDraft(adSettings);
+    setPlanTextDrafts(
+      adSettings.plans.map((p) => ({
+        priceCrc: String(p.priceCrc),
+        durationDays: String(p.durationDays),
+      }))
+    );
   }, [adSettings]);
 
   useEffect(() => {
@@ -262,7 +274,15 @@ export function AdsManagerSection({ developerMode = false }: { developerMode?: b
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await saveAdSettings(settingsDraft);
+                const normalizedPlans = settingsDraft.plans.map((plan, idx) => ({
+                  ...plan,
+                  priceCrc: Math.max(0, Number(planTextDrafts[idx]?.priceCrc || 0)),
+                  durationDays: Math.max(
+                    1,
+                    Math.min(365, Math.floor(Number(planTextDrafts[idx]?.durationDays || 1)))
+                  ),
+                }));
+                await saveAdSettings({ ...settingsDraft, plans: normalizedPlans });
                 setShowRatesEditor(false);
               }}
               className="p-5 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 space-y-4 text-xs"
@@ -315,30 +335,32 @@ export function AdsManagerSection({ developerMode = false }: { developerMode?: b
                       <div>
                         <label className="block text-[11px] text-zinc-500">Precio (₡)</label>
                         <input
-                          type="number"
-                          min={0}
-                          step={500}
-                          value={plan.priceCrc}
+                          type="text"
+                          inputMode="numeric"
+                          value={planTextDrafts[idx]?.priceCrc ?? ''}
                           onChange={(e) => {
-                            const next = [...settingsDraft.plans];
-                            next[idx] = { ...plan, priceCrc: Number(e.target.value) };
-                            setSettingsDraft((s) => ({ ...s, plans: next }));
+                            const cleaned = e.target.value.replace(/\D/g, '');
+                            setPlanTextDrafts((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, priceCrc: cleaned } : item))
+                            );
                           }}
+                          placeholder="Ej. 5000"
                           className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-price"
                         />
                       </div>
                       <div>
                         <label className="block text-[11px] text-zinc-500">Días</label>
                         <input
-                          type="number"
-                          min={1}
-                          max={365}
-                          value={plan.durationDays}
+                          type="text"
+                          inputMode="numeric"
+                          value={planTextDrafts[idx]?.durationDays ?? ''}
                           onChange={(e) => {
-                            const next = [...settingsDraft.plans];
-                            next[idx] = { ...plan, durationDays: Number(e.target.value) };
-                            setSettingsDraft((s) => ({ ...s, plans: next }));
+                            const cleaned = e.target.value.replace(/\D/g, '');
+                            setPlanTextDrafts((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, durationDays: cleaned } : item))
+                            );
                           }}
+                          placeholder="Ej. 15"
                           className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-mono-num"
                         />
                       </div>

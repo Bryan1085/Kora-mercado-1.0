@@ -15,6 +15,7 @@ import { AiAssistantDrawer } from './components/AiAssistantDrawer';
 import { AdvertiseModal } from './components/AdvertiseModal';
 import { ShareModal } from './components/ShareModal';
 import { OnboardingModal } from './components/OnboardingModal';
+import { NotificationSettingsModal } from './components/NotificationSettingsModal';
 import { MobileBottomNav, OfflineIndicator, PWAInstallButton } from './components/PWAComponents';
 
 function DeepLinkHandler() {
@@ -160,6 +161,7 @@ function AppShell() {
       <AdvertiseModal />
       <ShareModal />
       <OnboardingModal />
+      <NotificationSettingsModal />
       <OfflineIndicator />
       <MobileBottomNav />
       {activeView !== 'admin' && activeView !== 'developer' && activeView !== 'catalog' && activeView !== 'store' && (

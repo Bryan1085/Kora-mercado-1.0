@@ -157,6 +157,7 @@
         "ratingAvg": { "type": "number" },
         "ratingCount": { "type": "integer" },
         "viewsCount": { "type": "integer" },
+        "likesCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -523,6 +524,51 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["storeId", "sellerId", "title", "dueDate", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "StoreStatus": {
+      "title": "StoreStatus",
+      "description": "WhatsApp-style 24-hour store status update (image or styled text) linked optionally to a product.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "storeLogoUrl": { "type": "string", "maxLength": 500 },
+        "mediaType": { "type": "string", "enum": ["image", "text"] },
+        "mediaUrl": { "type": "string", "maxLength": 500 },
+        "bgColor": { "type": "string", "maxLength": 30 },
+        "caption": { "type": "string", "maxLength": 280 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "viewsCount": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeId", "sellerId", "storeName", "mediaType", "caption", "viewsCount", "active", "expiresAtMs", "createdAt"]
+    },
+    "SocialComment": {
+      "title": "SocialComment",
+      "description": "Public social comment on a product publication or reel video.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "authorPhoto": { "type": "string", "maxLength": 500 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "text", "createdAt"]
+    },
+    "UserLikeItem": {
+      "title": "UserLikeItem",
+      "description": "User like record for a product publication or commercial video reel.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "targetId", "createdAt"]
     }
   },
   "firestore": {
@@ -542,6 +588,14 @@
       "schema": { "$ref": "#/entities/WishlistItem" },
       "description": "User favorite products"
     },
+    "/users/{userId}/likedProducts/{productId}": {
+      "schema": { "$ref": "#/entities/UserLikeItem" },
+      "description": "Products liked by the user in the social feed"
+    },
+    "/users/{userId}/likedVideos/{videoId}": {
+      "schema": { "$ref": "#/entities/UserLikeItem" },
+      "description": "Reels liked by the user"
+    },
     "/stores/{storeId}": {
       "schema": { "$ref": "#/entities/Store" },
       "description": "Seller storefronts and Costa Rica payment settings"
@@ -558,9 +612,17 @@
       "schema": { "$ref": "#/entities/ProductReview" },
       "description": "Verified customer product reviews"
     },
+    "/products/{productId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/SocialComment" },
+      "description": "Public social comments on product publications"
+    },
     "/videos/{videoId}": {
       "schema": { "$ref": "#/entities/CommercialVideo" },
       "description": "Short vertical product videos"
+    },
+    "/videos/{videoId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/SocialComment" },
+      "description": "Public social comments on Reels videos"
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
@@ -629,6 +691,10 @@
     "/sellerAgenda/{itemId}": {
       "schema": { "$ref": "#/entities/SellerAgendaItem" },
       "description": "Seller appointments, follow-ups, and client reminders per store"
+    },
+    "/storeStatuses/{statusId}": {
+      "schema": { "$ref": "#/entities/StoreStatus" },
+      "description": "WhatsApp-style store statuses visible in the social storefront"
     }
   }
 }

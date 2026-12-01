@@ -56,6 +56,13 @@ service cloud.firestore {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
 
+    function hasNoProhibitedContent(textVal) {
+      return textVal.lower()
+        .replace('á', 'a').replace('é', 'e').replace('í', 'i').replace('ó', 'o').replace('ú', 'u').replace('ñ', 'n')
+        .replace('sin alcohol|libre de alcohol|0% alcohol|no contiene alcohol', ' ')
+        .matches('.*(^|[^a-z])(armas?|pistolas?|rifles?|escopetas?|municiones?|explosivos?|alcohol|licores?|cervezas?|vinos?|whisky|vodka|tequila|guaro|drogas?|marihuana|cannabis|cocaina|heroina|metanfetamina|fentanilo|vapeadores?|vapers?|cigarrillos?|tabaco|medicamentos?|farmacos?|antibioticos?|esteroides?|viagra|sildenafil|clonazepam|alprazolam|prostitucion|escorts?|pornografia|porno|sexshop|sex shop|servicios? sexuales?|servicios? inmorales?|documentos? falsos?|billetes? falsos?)([^a-z]|$).*') == false;
+    }
+
     // --- Entity Validation Blueprints ---
 
     function isValidUserProfile(data, userId) {
@@ -112,6 +119,15 @@ service cloud.firestore {
         && data.addedAt is timestamp;
     }
 
+    function isValidUserLikeItem(data, userId, targetId) {
+      return data.keys().hasAll(['userId', 'targetId', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'targetId', 'createdAt'])
+        && data.userId == userId
+        && data.targetId == targetId
+        && isValidId(data.targetId)
+        && data.createdAt is timestamp;
+    }
+
     function isValidStore(data) {
       return data.keys().hasAll(['ownerId', 'name', 'slug', 'description', 'accentColor', 'codEnabled', 'pickupEnabled', 'deliveryEnabled', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'name', 'slug', 'description', 'accentColor', 'logoUrl', 'bannerUrl', 'nicheCategory', 'businessType', 'country', 'currency', 'hasPhysicalStore', 'physicalAddress', 'mapLocation', 'schedule', 'whatsapp', 'contactEmail', 'storePhotos', 'allowPickup', 'sinpePhone', 'sinpeName', 'bankAccount', 'codEnabled', 'pickupEnabled', 'deliveryEnabled', 'taxId', 'status', 'createdAt', 'updatedAt'])
@@ -142,6 +158,7 @@ service cloud.firestore {
         && data.deliveryEnabled is bool
         && isOptionalString(data, 'taxId', 40)
         && data.status in ['active', 'paused']
+        && hasNoProhibitedContent(data.name + ' ' + data.description + ' ' + (('nicheCategory' in data && data.nicheCategory is string) ? data.nicheCategory : ''))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -166,7 +183,7 @@ service cloud.firestore {
 
     function isValidProduct(data) {
       return data.keys().hasAll(['storeId', 'sellerId', 'name', 'shortDescription', 'description', 'sku', 'category', 'images', 'price', 'stock', 'minStockAlert', 'reservedStock', 'status', 'featured', 'isDailyDeal', 'salesCount', 'ratingAvg', 'ratingCount', 'viewsCount', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['storeId', 'sellerId', 'name', 'shortDescription', 'description', 'sku', 'category', 'condition', 'brand', 'tags', 'images', 'videoUrl', 'price', 'salePrice', 'cost', 'stock', 'minStockAlert', 'reservedStock', 'variants', 'colors', 'sizes', 'dimensions', 'weightKg', 'shippingInfo', 'status', 'featured', 'isDailyDeal', 'salesCount', 'ratingAvg', 'ratingCount', 'viewsCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['storeId', 'sellerId', 'name', 'shortDescription', 'description', 'sku', 'category', 'condition', 'brand', 'tags', 'images', 'videoUrl', 'price', 'salePrice', 'cost', 'stock', 'minStockAlert', 'reservedStock', 'variants', 'colors', 'sizes', 'dimensions', 'weightKg', 'shippingInfo', 'status', 'featured', 'isDailyDeal', 'salesCount', 'ratingAvg', 'ratingCount', 'viewsCount', 'likesCount', 'createdAt', 'updatedAt'])
         && isValidId(data.storeId)
         && isValidId(data.sellerId)
         && isNonEmptyString(data.name, 160)
@@ -198,6 +215,8 @@ service cloud.firestore {
         && (data.ratingAvg is int || data.ratingAvg is float) && data.ratingAvg >= 0 && data.ratingAvg <= 5
         && data.ratingCount is int && data.ratingCount >= 0
         && data.viewsCount is int && data.viewsCount >= 0
+        && (!('likesCount' in data) || (data.likesCount is int && data.likesCount >= 0))
+        && hasNoProhibitedContent(data.name + ' ' + data.shortDescription + ' ' + data.description + ' ' + data.category + ' ' + (('brand' in data && data.brand is string) ? data.brand : ''))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -210,6 +229,16 @@ service cloud.firestore {
         && data.rating is int && data.rating >= 1 && data.rating <= 5
         && isNonEmptyString(data.comment, 1000)
         && data.verifiedPurchase is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSocialComment(data) {
+      return data.keys().hasAll(['userId', 'authorName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'authorName', 'authorPhoto', 'text', 'createdAt'])
+        && isValidId(data.userId)
+        && isNonEmptyString(data.authorName, 100)
+        && isOptionalString(data, 'authorPhoto', 500)
+        && isNonEmptyString(data.text, 600)
         && data.createdAt is timestamp;
     }
 
@@ -228,6 +257,7 @@ service cloud.firestore {
         && data.sharesCount is int && data.sharesCount >= 0
         && data.viewsCount is int && data.viewsCount >= 0
         && data.active is bool
+        && hasNoProhibitedContent(data.title + ' ' + (('caption' in data && data.caption is string) ? data.caption : ''))
         && data.createdAt is timestamp;
     }
 
@@ -403,6 +433,7 @@ service cloud.firestore {
         && data.impressionsCount is int && data.impressionsCount >= 0
         && data.clicksCount is int && data.clicksCount >= 0
         && isOptionalString(data, 'adminNotes', 300)
+        && hasNoProhibitedContent(data.title + ' ' + data.subtitle)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -509,6 +540,25 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidStoreStatus(data) {
+      return data.keys().hasAll(['storeId', 'sellerId', 'storeName', 'mediaType', 'caption', 'viewsCount', 'active', 'expiresAtMs', 'createdAt'])
+        && data.keys().hasOnly(['storeId', 'sellerId', 'storeName', 'storeLogoUrl', 'mediaType', 'mediaUrl', 'bgColor', 'caption', 'productId', 'viewsCount', 'active', 'expiresAtMs', 'createdAt'])
+        && isValidId(data.storeId)
+        && isValidId(data.sellerId)
+        && isNonEmptyString(data.storeName, 100)
+        && isOptionalString(data, 'storeLogoUrl', 500)
+        && data.mediaType in ['image', 'text']
+        && isOptionalString(data, 'mediaUrl', 500)
+        && isOptionalString(data, 'bgColor', 30)
+        && data.caption is string && data.caption.size() <= 280
+        && isOptionalString(data, 'productId', 128)
+        && data.viewsCount is int && data.viewsCount >= 0
+        && data.active is bool
+        && (data.expiresAtMs is int || data.expiresAtMs is float) && data.expiresAtMs >= 0
+        && hasNoProhibitedContent(data.caption)
+        && data.createdAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /admins/{adminUid} {
@@ -604,6 +654,26 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(productId) && (isOwner(userId) || isAdmin());
         allow update: if false;
       }
+
+      match /likedProducts/{productId} {
+        allow get: if isValidId(userId) && isValidId(productId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(userId) && isValidId(productId) && isVerifiedUser() && isOwner(userId)
+          && isValidUserLikeItem(incoming(), userId, productId)
+          && incoming().createdAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(productId) && (isOwner(userId) || isAdmin());
+        allow update: if false;
+      }
+
+      match /likedVideos/{videoId} {
+        allow get: if isValidId(userId) && isValidId(videoId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(userId) && isValidId(videoId) && isVerifiedUser() && isOwner(userId)
+          && isValidUserLikeItem(incoming(), userId, videoId)
+          && incoming().createdAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(videoId) && (isOwner(userId) || isAdmin());
+        allow update: if false;
+      }
     }
 
     match /stores/{storeId} {
@@ -669,7 +739,13 @@ service cloud.firestore {
             && incoming().ratingCount == existing().ratingCount + 1) ||
           // Verified product publication visit counter
           (incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'updatedAt'])
-            && incoming().viewsCount == existing().viewsCount + 1)
+            && incoming().viewsCount == existing().viewsCount + 1) ||
+          // Verified user social like toggle (+1 or -1)
+          (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+            && (
+              (!('likesCount' in existing()) && incoming().likesCount == 1) ||
+              ('likesCount' in existing() && (incoming().likesCount == existing().likesCount + 1 || (existing().likesCount > 0 && incoming().likesCount == existing().likesCount - 1)))
+            ))
         );
       allow delete: if isValidId(productId) && isVerifiedUser() && (existing().sellerId == request.auth.uid || isAdmin());
 
@@ -682,6 +758,17 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/products/$(productId))
           && incoming().createdAt == request.time;
         allow update, delete: if isValidId(productId) && isValidId(reviewId) && (isOwner(existing().userId) || isAdmin());
+      }
+
+      match /comments/{commentId} {
+        allow get: if isValidId(productId) && isValidId(commentId) && existing().text.size() >= 1;
+        allow list: if existing().text.size() >= 1;
+        allow create: if isValidId(productId) && isValidId(commentId) && isVerifiedUser()
+          && isValidSocialComment(incoming())
+          && incoming().userId == request.auth.uid
+          && exists(/databases/$(database)/documents/products/$(productId))
+          && incoming().createdAt == request.time;
+        allow update, delete: if isValidId(productId) && isValidId(commentId) && (isOwner(existing().userId) || isAdmin());
       }
     }
 
@@ -702,11 +789,22 @@ service cloud.firestore {
           isAdmin() ||
           (existing().sellerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['productId', 'relatedProductIds', 'title', 'caption', 'videoUrl', 'posterUrl', 'active'])) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'sharesCount', 'viewsCount'])
-            && incoming().likesCount >= existing().likesCount
             && incoming().sharesCount >= existing().sharesCount
-            && incoming().viewsCount >= existing().viewsCount)
+            && incoming().viewsCount >= existing().viewsCount
+            && (incoming().likesCount == existing().likesCount || incoming().likesCount == existing().likesCount + 1 || (existing().likesCount > 0 && incoming().likesCount == existing().likesCount - 1)))
         );
       allow delete: if isValidId(videoId) && isVerifiedUser() && (existing().sellerId == request.auth.uid || isAdmin());
+
+      match /comments/{commentId} {
+        allow get: if isValidId(videoId) && isValidId(commentId) && existing().text.size() >= 1;
+        allow list: if existing().text.size() >= 1;
+        allow create: if isValidId(videoId) && isValidId(commentId) && isVerifiedUser()
+          && isValidSocialComment(incoming())
+          && incoming().userId == request.auth.uid
+          && exists(/databases/$(database)/documents/videos/$(videoId))
+          && incoming().createdAt == request.time;
+        allow update, delete: if isValidId(videoId) && isValidId(commentId) && (isOwner(existing().userId) || isAdmin());
+      }
     }
 
     match /orders/{orderId} {
@@ -966,6 +1064,27 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (existing().sellerId == request.auth.uid || isAdmin());
       allow delete: if isValidId(itemId) && isVerifiedUser() && (existing().sellerId == request.auth.uid || isAdmin());
+    }
+
+    match /storeStatuses/{statusId} {
+      allow get: if isValidId(statusId) && (existing().active == true || (isSignedIn() && (existing().sellerId == request.auth.uid || isAdmin())));
+      allow list: if existing().active == true || (isSignedIn() && (existing().sellerId == request.auth.uid || isAdmin()));
+      allow create: if isValidId(statusId) && isVerifiedUser()
+        && isValidStoreStatus(incoming())
+        && (incoming().sellerId == request.auth.uid || isAdmin())
+        && exists(/databases/$(database)/documents/stores/$(incoming().storeId))
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(statusId) && isVerifiedUser()
+        && isValidStoreStatus(incoming())
+        && incoming().storeId == existing().storeId
+        && incoming().sellerId == existing().sellerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (existing().sellerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'mediaUrl', 'bgColor', 'productId', 'active', 'expiresAtMs'])) ||
+          (existing().active == true && incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount']) && incoming().viewsCount == existing().viewsCount + 1)
+        );
+      allow delete: if isValidId(statusId) && isVerifiedUser() && (existing().sellerId == request.auth.uid || isAdmin());
     }
   }
 }

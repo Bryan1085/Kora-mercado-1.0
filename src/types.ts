@@ -160,8 +160,35 @@ export interface Product {
   ratingAvg: number;
   ratingCount: number;
   viewsCount: number;
+  likesCount?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface StoreStatus {
+  id: string;
+  storeId: string;
+  sellerId: string;
+  storeName: string;
+  storeLogoUrl?: string;
+  mediaType: 'image' | 'text';
+  mediaUrl?: string;
+  bgColor?: string;
+  caption: string;
+  productId?: string;
+  viewsCount: number;
+  active: boolean;
+  expiresAtMs: number;
+  createdAt?: unknown;
+}
+
+export interface SocialComment {
+  id: string;
+  userId: string;
+  authorName: string;
+  authorPhoto?: string;
+  text: string;
+  createdAt?: unknown;
 }
 
 export interface ProductReview {

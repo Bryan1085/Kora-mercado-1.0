@@ -19,12 +19,7 @@ import { ADMIN_EMAIL, auth, db, googleProvider, handleFirestoreError, OperationT
 import {
   DEFAULT_AD_SETTINGS,
   DEFAULT_PLATFORM_CONFIG,
-  STARTER_PRODUCTS,
-  STARTER_STORE,
-  STARTER_STORE_ADS,
-  STARTER_VIDEOS,
-  CRISTIAN_STORE,
-  CRISTIAN_PERFUMES,
+  LEGACY_TEST_SEED_IDS,
 } from '../data/defaults';
 import {
   MAX_LENGTHS,
@@ -51,12 +46,25 @@ import {
   type SellerAgendaItem,
   type SellerContact,
   type SellerProfile,
+  type SocialComment,
   type Store,
   type StoreAdCampaign,
+  type StoreStatus,
   type UserPrivateInfo,
   type UserProfile,
 } from '../types';
 import { LOYALTY_TIER_INFO, sanitizeId } from '../utils/format';
+import { checkProhibitedContent } from '../utils/moderation';
+import {
+  loadNotificationPrefs,
+  mapNotificationTypeToCategory,
+  playNotificationTone,
+  requestBrowserPermission,
+  saveNotificationPrefs,
+  syncAppIconBadge,
+  triggerDeviceNotification,
+  type NotificationPreferences,
+} from '../utils/notifications';
 
 export function emailToDocId(email: string): string {
   return email.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
@@ -215,6 +223,13 @@ interface StoreContextValue {
   toggleCouponActive: (couponId: string, active: boolean) => Promise<void>;
   savePlatformConfig: (newConfig: PlatformConfig) => Promise<void>;
   markNotificationRead: (id: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  notificationPrefs: NotificationPreferences;
+  updateNotificationPrefs: (patch: Partial<NotificationPreferences>) => void;
+  notificationModalOpen: boolean;
+  setNotificationModalOpen: (open: boolean) => void;
+  requestBrowserNotificationPermission: () => Promise<NotificationPermission | 'unsupported'>;
+  sendTestNotification: () => Promise<void>;
   recordReferralClick: (channel: string, productId?: string, storeId?: string) => Promise<void>;
 
   // Paid Advertising (Publicidad Paga)
@@ -247,6 +262,28 @@ interface StoreContextValue {
   openChatWithSeller: (product: Product, initialMessage?: string) => Promise<void>;
   sendDirectChatMessage: (chatId: string, text: string) => Promise<void>;
   markChatRead: (chatId: string) => Promise<void>;
+
+  // Social Commerce (WhatsApp-style Statuses, Post Likes & Comments, Reels)
+  storeStatuses: StoreStatus[];
+  viewedStatusIds: string[];
+  likedProductIds: string[];
+  likedVideoIds: string[];
+  fallbackCommentsByTarget: Record<string, SocialComment[]>;
+  markStatusViewed: (statusId: string) => void;
+  createStoreStatus: (input: {
+    storeId: string;
+    mediaType: 'image' | 'text';
+    mediaUrl?: string;
+    bgColor?: string;
+    caption: string;
+    productId?: string;
+  }) => Promise<boolean>;
+  deleteStoreStatus: (statusId: string) => Promise<void>;
+  toggleProductLike: (productId: string) => Promise<void>;
+  toggleVideoLike: (videoId: string) => Promise<void>;
+  addProductComment: (productId: string, text: string) => Promise<boolean>;
+  addVideoComment: (videoId: string, text: string) => Promise<boolean>;
+  openChatWithStore: (store: Store, initialMessage?: string, product?: Product) => Promise<void>;
 
   // Seller CRM, Agenda & Product View Analytics
   trackProductView: (productId: string) => Promise<void>;
@@ -288,25 +325,11 @@ const StoreContext = createContext<StoreContextValue | null>(null);
 const GUEST_CART_KEY = 'kora_guest_cart_v1';
 const THEME_KEY = 'kora_theme_v1';
 const CURRENCY_KEY = 'kora_currency_v1';
-const FALLBACK_EPOCH = new Date('2026-01-01T00:00:00Z');
-const STABLE_CRISTIAN_PERFUMES = CRISTIAN_PERFUMES.map((p) => ({
-  ...p,
-  createdAt: FALLBACK_EPOCH,
-  updatedAt: FALLBACK_EPOCH,
-}));
-const STABLE_COMBINED_PRODUCTS = [...STARTER_PRODUCTS, ...CRISTIAN_PERFUMES].map((p) => ({
-  ...p,
-  createdAt: FALLBACK_EPOCH,
-  updatedAt: FALLBACK_EPOCH,
-}));
-const STABLE_STARTER_STORE = { ...STARTER_STORE, createdAt: FALLBACK_EPOCH, updatedAt: FALLBACK_EPOCH };
-const STABLE_CRISTIAN_STORE = { ...CRISTIAN_STORE, createdAt: FALLBACK_EPOCH, updatedAt: FALLBACK_EPOCH };
-const STABLE_STARTER_VIDEOS = STARTER_VIDEOS.map((v) => ({ ...v, createdAt: FALLBACK_EPOCH }));
-const STABLE_STARTER_ADS = STARTER_STORE_ADS.map((a) => ({
-  ...a,
-  createdAt: FALLBACK_EPOCH,
-  updatedAt: FALLBACK_EPOCH,
-}));
+const LEGACY_STORE_IDS = new Set<string>(LEGACY_TEST_SEED_IDS.stores);
+const LEGACY_PRODUCT_IDS = new Set<string>(LEGACY_TEST_SEED_IDS.products);
+const LEGACY_VIDEO_IDS = new Set<string>(LEGACY_TEST_SEED_IDS.videos);
+const LEGACY_STATUS_IDS = new Set<string>(LEGACY_TEST_SEED_IDS.storeStatuses);
+const LEGACY_AD_IDS = new Set<string>(LEGACY_TEST_SEED_IDS.storeAds);
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -338,8 +361,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [adModalOpen, setAdModalOpen] = useState(false);
   const [shareTarget, setShareTarget] = useState<{ type: 'product' | 'store'; product?: Product; store?: Store } | null>(null);
   const [filterPanelOpen, setFilterPanelOpen] = useState(false);
-  const [wallLayout, setWallLayout] = useState<'grid' | 'feed'>('grid');
+  const [wallLayout, setWallLayout] = useState<'grid' | 'feed'>('feed');
   const [tutorialRole, setTutorialRole] = useState<'buyer' | 'seller' | 'developer' | null>(null);
+  const [notificationModalOpen, setNotificationModalOpen] = useState(false);
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPreferences>(() =>
+    loadNotificationPrefs()
+  );
+  const notificationPrefsRef = useRef<NotificationPreferences>(notificationPrefs);
+  const notificationsHydratedRef = useRef(false);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [isDbAdmin, setIsDbAdmin] = useState(false);
   const [developersList, setDevelopersList] = useState<DeveloperAdminRecord[]>([]);
@@ -359,6 +389,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [firestoreLoadedStores, setFirestoreLoadedStores] = useState(false);
   const [sellers, setSellers] = useState<SellerProfile[]>([]);
   const [activeVideos, setActiveVideos] = useState<CommercialVideo[]>([]);
+  const [activeStoreStatuses, setActiveStoreStatuses] = useState<StoreStatus[]>([]);
+  const [firestoreLoadedStatuses, setFirestoreLoadedStatuses] = useState(false);
+  const [viewedStatusIds, setViewedStatusIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('kora_seen_statuses_v1');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [likedProductIds, setLikedProductIds] = useState<string[]>([]);
+  const [likedVideoIds, setLikedVideoIds] = useState<string[]>([]);
+  const [fallbackLikesDelta, setFallbackLikesDelta] = useState<Record<string, number>>({});
+  const [fallbackCommentsByTarget, setFallbackCommentsByTarget] = useState<Record<string, SocialComment[]>>({});
   const [coupons, setCoupons] = useState<Coupon[]>([]);
 
   const [cart, setCart] = useState<CartItem[]>(() => {
@@ -417,64 +461,75 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const isPrimaryDeveloper = Boolean(user && user.email === ADMIN_EMAIL && user.emailVerified);
   const isAdmin = Boolean(user && user.emailVerified && (user.email === ADMIN_EMAIL || isDbAdmin));
 
-  // Merge starter fallback if Firestore has no products yet
-  const usingStarterFallback = firestoreLoadedProducts && publishedProducts.length === 0;
+  // Real Firestore catalog (zero test/demo fallback items)
+  const usingStarterFallback = false;
 
   const products = useMemo(() => {
-    if (publishedProducts.length > 0) {
-      // Ensure Cristian's 10 perfumes are always included even if publishedProducts only has some
-      const existingIds = new Set(publishedProducts.map((p) => p.id));
-      const missingCristian = STABLE_CRISTIAN_PERFUMES.filter((p) => !existingIds.has(p.id));
-      return missingCristian.length > 0 ? [...publishedProducts, ...missingCristian] : publishedProducts;
-    }
-    return STABLE_COMBINED_PRODUCTS;
-  }, [publishedProducts]);
+    const real = publishedProducts.filter(
+      (p) => !LEGACY_PRODUCT_IDS.has(p.id) && !LEGACY_STORE_IDS.has(p.storeId)
+    );
+    if (Object.keys(fallbackLikesDelta).length === 0) return real;
+    return real.map((p) => {
+      const delta = fallbackLikesDelta[p.id];
+      return delta ? { ...p, likesCount: Math.max(0, (p.likesCount || 0) + delta) } : p;
+    });
+  }, [publishedProducts, fallbackLikesDelta]);
 
   const allSellerProducts = useMemo(() => {
-    if (isAdmin && adminProducts.length > 0) return adminProducts;
-    if (ownProducts.length > 0) return ownProducts;
-    if (isAdmin) return STABLE_COMBINED_PRODUCTS;
-    return [];
+    const source = isAdmin && adminProducts.length > 0 ? adminProducts : ownProducts;
+    return source.filter((p) => !LEGACY_PRODUCT_IDS.has(p.id) && !LEGACY_STORE_IDS.has(p.storeId));
   }, [isAdmin, adminProducts, ownProducts]);
 
   const stores = useMemo(() => {
     const map = new Map<string, Store>();
-    for (const s of activeStores) map.set(s.id, s);
-    for (const s of ownStores) map.set(s.id, s);
-    if (!firestoreLoadedStores || usingStarterFallback) {
-      if (!map.has(STABLE_STARTER_STORE.id)) map.set(STABLE_STARTER_STORE.id, STABLE_STARTER_STORE);
-      if (!map.has(STABLE_CRISTIAN_STORE.id)) map.set(STABLE_CRISTIAN_STORE.id, STABLE_CRISTIAN_STORE);
+    for (const s of activeStores) {
+      if (!LEGACY_STORE_IDS.has(s.id)) map.set(s.id, s);
+    }
+    for (const s of ownStores) {
+      if (!LEGACY_STORE_IDS.has(s.id)) map.set(s.id, s);
     }
     return Array.from(map.values());
-  }, [activeStores, ownStores, firestoreLoadedStores, usingStarterFallback]);
+  }, [activeStores, ownStores]);
 
   const videos = useMemo(() => {
-    if (activeVideos.length > 0) return activeVideos;
-    return STABLE_STARTER_VIDEOS;
-  }, [activeVideos]);
+    const real = activeVideos.filter(
+      (v) => !LEGACY_VIDEO_IDS.has(v.id) && !LEGACY_STORE_IDS.has(v.storeId)
+    );
+    if (Object.keys(fallbackLikesDelta).length === 0) return real;
+    return real.map((v) => {
+      const delta = fallbackLikesDelta[v.id];
+      return delta ? { ...v, likesCount: Math.max(0, (v.likesCount || 0) + delta) } : v;
+    });
+  }, [activeVideos, fallbackLikesDelta]);
+
+  const storeStatuses = useMemo(() => {
+    const now = Date.now();
+    return activeStoreStatuses.filter(
+      (s) =>
+        s.active &&
+        !LEGACY_STATUS_IDS.has(s.id) &&
+        !LEGACY_STORE_IDS.has(s.storeId) &&
+        (s.expiresAtMs === 0 || s.expiresAtMs > now)
+    );
+  }, [activeStoreStatuses]);
 
   const activeStoreAds = useMemo(() => {
     const now = Date.now();
-    const source =
-      publicStoreAds.length > 0
-        ? publicStoreAds
-        : usingStarterFallback
-        ? STABLE_STARTER_ADS
-        : [];
-    return source
-      .filter((ad) => ad.status === 'active' && (ad.endsAtMs === 0 || ad.endsAtMs > now))
+    return publicStoreAds
+      .filter(
+        (ad) =>
+          ad.status === 'active' &&
+          !LEGACY_AD_IDS.has(ad.id) &&
+          !LEGACY_STORE_IDS.has(ad.storeId) &&
+          (ad.endsAtMs === 0 || ad.endsAtMs > now)
+      )
       .sort((a, b) => b.priorityWeight - a.priorityWeight);
-  }, [publicStoreAds, usingStarterFallback]);
+  }, [publicStoreAds]);
 
   const allStoreAds = useMemo(() => {
-    if (isAdmin) {
-      if (adminStoreAds.length > 0) return adminStoreAds;
-      if (usingStarterFallback) {
-        return STABLE_STARTER_ADS;
-      }
-    }
-    return ownStoreAds;
-  }, [isAdmin, adminStoreAds, ownStoreAds, usingStarterFallback]);
+    const source = isAdmin ? adminStoreAds : ownStoreAds;
+    return source.filter((ad) => !LEGACY_AD_IDS.has(ad.id) && !LEGACY_STORE_IDS.has(ad.storeId));
+  }, [isAdmin, adminStoreAds, ownStoreAds]);
 
   const boostedStorePriority = useMemo(() => {
     const map = new Map<string, number>();
@@ -525,241 +580,88 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }, 0);
   }, [directChats, user]);
 
-  // Seed starter catalog to Firestore (called by Admin automatically on first sign-in or manually)
+  useEffect(() => {
+    notificationPrefsRef.current = notificationPrefs;
+  }, [notificationPrefs]);
+
+  useEffect(() => {
+    syncAppIconBadge(notificationPrefs.badgeEnabled ? unreadChatCount : 0);
+  }, [unreadChatCount, notificationPrefs.badgeEnabled]);
+
+  // Clean up any legacy test/demo documents previously seeded into Firestore & ensure base config exists
   const seedStarterCatalog = useCallback(async () => {
     if (!user || !isAdmin) return;
     try {
-      const { id: starterStoreId, ...starterStoreData } = STARTER_STORE;
-      const { id: cristianStoreId, ...cristianStoreData } = CRISTIAN_STORE;
-
       const cfgRef = doc(db, 'platformConfig', 'global');
       const adCfgRef = doc(db, 'adSettings', 'global');
-      const starterStoreRef = doc(db, 'stores', starterStoreId);
-      const cristianStoreRef = doc(db, 'stores', cristianStoreId);
-      const userSellerRef = doc(db, 'sellers', user.uid);
-      const cristianSellerRef = doc(db, 'sellers', 'cristian-owner-id');
+      const [cfgSnap, adCfgSnap] = await Promise.all([getDoc(cfgRef), getDoc(adCfgRef)]);
 
-      // Phase 1: Only create missing config, stores, and seller profiles (preserves immutable createdAt/ownerId)
-      const [cfgSnap, adCfgSnap, starterStoreSnap, cristianStoreSnap, userSellerSnap, cristianSellerSnap] =
-        await Promise.all([
-          getDoc(cfgRef),
-          getDoc(adCfgRef),
-          getDoc(starterStoreRef),
-          getDoc(cristianStoreRef),
-          getDoc(userSellerRef),
-          getDoc(cristianSellerRef),
-        ]);
-
-      const starterOwnerId = starterStoreSnap.exists()
-        ? String(starterStoreSnap.data().ownerId || user.uid)
-        : user.uid;
-
-      const storeBatch = writeBatch(db);
-      let storeOps = 0;
+      const configBatch = writeBatch(db);
+      let configOps = 0;
 
       if (!cfgSnap.exists()) {
-        storeBatch.set(cfgRef, {
+        configBatch.set(cfgRef, {
           ...DEFAULT_PLATFORM_CONFIG,
           updatedAt: serverTimestamp(),
         });
-        storeOps++;
+        configOps++;
+      } else {
+        const existingCfg = cfgSnap.data() as PlatformConfig;
+        const legacySlideIds = new Set(['slide-1', 'slide-2', 'slide-3']);
+        const filteredSlides = (existingCfg.slides || []).filter(
+          (s) =>
+            !legacySlideIds.has(s.id) &&
+            !LEGACY_PRODUCT_IDS.has(s.productId || '')
+        );
+        if (filteredSlides.length !== (existingCfg.slides || []).length) {
+          configBatch.set(cfgRef, {
+            ...existingCfg,
+            slides: filteredSlides,
+            updatedAt: serverTimestamp(),
+          });
+          configOps++;
+        }
       }
 
       if (!adCfgSnap.exists()) {
-        storeBatch.set(adCfgRef, {
+        configBatch.set(adCfgRef, {
           ...DEFAULT_AD_SETTINGS,
           updatedAt: serverTimestamp(),
         });
-        storeOps++;
+        configOps++;
       }
 
-      if (!starterStoreSnap.exists()) {
-        storeBatch.set(starterStoreRef, {
-          ...starterStoreData,
-          ownerId: starterOwnerId,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        storeOps++;
+      if (configOps > 0) {
+        await configBatch.commit();
       }
 
-      if (!cristianStoreSnap.exists()) {
-        storeBatch.set(cristianStoreRef, {
-          ...cristianStoreData,
-          ownerId: 'cristian-owner-id',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        storeOps++;
-      }
+      const targets: Array<{ col: string; id: string }> = [
+        ...LEGACY_TEST_SEED_IDS.products.map((id) => ({ col: 'products', id })),
+        ...LEGACY_TEST_SEED_IDS.stores.map((id) => ({ col: 'stores', id })),
+        ...LEGACY_TEST_SEED_IDS.videos.map((id) => ({ col: 'videos', id })),
+        ...LEGACY_TEST_SEED_IDS.storeStatuses.map((id) => ({ col: 'storeStatuses', id })),
+        ...LEGACY_TEST_SEED_IDS.storeAds.map((id) => ({ col: 'storeAds', id })),
+        ...LEGACY_TEST_SEED_IDS.coupons.map((id) => ({ col: 'coupons', id })),
+        ...LEGACY_TEST_SEED_IDS.sellers.map((id) => ({ col: 'sellers', id })),
+      ];
 
-      if (!userSellerSnap.exists()) {
-        storeBatch.set(userSellerRef, {
-          userId: user.uid,
-          storeId: starterStoreId,
-          storeName: STARTER_STORE.name,
-          xp: 250,
-          level: 2,
-          levelName: 'Comerciante',
-          productsCount: STARTER_PRODUCTS.length,
-          salesCount: 0,
-          completedOrdersCount: 0,
-          badges: ['Tienda Fundadora', 'Catálogo Inicial'],
-          completedMissions: ['mission-5-products'],
-          unlockedBenefits: ['Catálogo ilimitado', 'Checkout SINPE Móvil y Transferencia', 'Cupones promocionales personalizados'],
-          updatedAt: serverTimestamp(),
-        });
-        storeOps++;
-      }
-
-      if (!cristianSellerSnap.exists()) {
-        storeBatch.set(cristianSellerRef, {
-          userId: 'cristian-owner-id',
-          storeId: cristianStoreId,
-          storeName: CRISTIAN_STORE.name,
-          xp: 500,
-          level: 3,
-          levelName: 'Profesional',
-          productsCount: CRISTIAN_PERFUMES.length,
-          salesCount: 35,
-          completedOrdersCount: 28,
-          badges: ['Maestro Perfumista', 'Top Ventas CR'],
-          completedMissions: ['mission-5-products', 'mission-2-videos', 'mission-1-sale', 'mission-10-orders'],
-          unlockedBenefits: ['Espacio en sección Tiendas Destacadas', 'Asistente IA avanzado'],
-          updatedAt: serverTimestamp(),
-        });
-        storeOps++;
-      }
-
-      if (storeOps > 0) {
-        await storeBatch.commit();
-      }
-
-      // Phase 2: Only create missing products, videos, coupons, and sponsored ads
-      const starterProductRefs = STARTER_PRODUCTS.map((p) => doc(db, 'products', p.id));
-      const cristianProductRefs = CRISTIAN_PERFUMES.map((p) => doc(db, 'products', p.id));
-      const videoRefs = STARTER_VIDEOS.map((v) => doc(db, 'videos', v.id));
-      const couponWelcomeRef = doc(db, 'coupons', 'BIENVENIDO10');
-      const couponCristianRef = doc(db, 'coupons', 'CRISTIAN20');
-      const adRefs = STARTER_STORE_ADS.map((a) => doc(db, 'storeAds', a.id));
-
-      const [
-        starterProdSnaps,
-        cristianProdSnaps,
-        videoSnaps,
-        couponWelcomeSnap,
-        couponCristianSnap,
-        adSnaps,
-      ] = await Promise.all([
-        Promise.all(starterProductRefs.map((ref) => getDoc(ref))),
-        Promise.all(cristianProductRefs.map((ref) => getDoc(ref))),
-        Promise.all(videoRefs.map((ref) => getDoc(ref))),
-        getDoc(couponWelcomeRef),
-        getDoc(couponCristianRef),
-        Promise.all(adRefs.map((ref) => getDoc(ref))),
-      ]);
-
-      const catalogBatch = writeBatch(db);
-      let catalogOps = 0;
-
-      STARTER_PRODUCTS.forEach((p, idx) => {
-        if (!starterProdSnaps[idx].exists()) {
-          const { id: _id, ...productData } = p;
-          catalogBatch.set(starterProductRefs[idx], {
-            ...productData,
-            sellerId: starterOwnerId,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          catalogOps++;
+      const snaps = await Promise.all(targets.map((t) => getDoc(doc(db, t.col, t.id))));
+      const delBatch = writeBatch(db);
+      let deletedCount = 0;
+      snaps.forEach((snap, idx) => {
+        if (snap.exists()) {
+          delBatch.delete(doc(db, targets[idx].col, targets[idx].id));
+          deletedCount++;
         }
       });
 
-      CRISTIAN_PERFUMES.forEach((p, idx) => {
-        if (!cristianProdSnaps[idx].exists()) {
-          const { id: _id, ...productData } = p;
-          catalogBatch.set(cristianProductRefs[idx], {
-            ...productData,
-            sellerId: 'cristian-owner-id',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          catalogOps++;
-        }
-      });
-
-      STARTER_VIDEOS.forEach((v, idx) => {
-        if (!videoSnaps[idx].exists()) {
-          const { id: _id, ...videoData } = v;
-          catalogBatch.set(videoRefs[idx], {
-            ...videoData,
-            sellerId: starterOwnerId,
-            createdAt: serverTimestamp(),
-          });
-          catalogOps++;
-        }
-      });
-
-      if (!couponWelcomeSnap.exists()) {
-        catalogBatch.set(couponWelcomeRef, {
-          code: 'BIENVENIDO10',
-          storeId: starterStoreId,
-          sellerId: starterOwnerId,
-          discountType: 'percent',
-          value: 10,
-          minOrderAmount: 10000,
-          maxUses: 500,
-          usedCount: 0,
-          active: true,
-          createdAt: serverTimestamp(),
-        });
-        catalogOps++;
-      }
-
-      if (!couponCristianSnap.exists()) {
-        catalogBatch.set(couponCristianRef, {
-          code: 'CRISTIAN20',
-          storeId: cristianStoreId,
-          sellerId: 'cristian-owner-id',
-          discountType: 'percent',
-          value: 20,
-          minOrderAmount: 25000,
-          maxUses: 200,
-          usedCount: 5,
-          active: true,
-          createdAt: serverTimestamp(),
-        });
-        catalogOps++;
-      }
-
-      STARTER_STORE_ADS.forEach((ad, idx) => {
-        if (!adSnaps[idx].exists()) {
-          const { id: _id, ...adData } = ad;
-          const nowMs = Date.now();
-          catalogBatch.set(adRefs[idx], {
-            ...adData,
-            startsAtMs: nowMs,
-            endsAtMs: nowMs + ad.durationDays * 86400000,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          catalogOps++;
-        }
-      });
-
-      if (catalogOps > 0) {
-        await catalogBatch.commit();
-        pushToast('success', 'Catálogo inicial sincronizado correctamente en Firestore.');
-      } else if (storeOps > 0) {
-        pushToast('success', 'Configuración y tiendas sincronizadas en Firestore.');
-      } else {
-        pushToast('info', 'El catálogo inicial ya está sincronizado en Firestore.');
+      if (deletedCount > 0) {
+        await delBatch.commit();
       }
     } catch (err) {
-      console.error('Error sincronizando catálogo inicial:', err);
-      pushToast('error', 'No se pudo sincronizar el catálogo inicial en Firestore.');
+      console.error('Error limpiando registros de prueba:', err);
     }
-  }, [user, isAdmin, pushToast]);
+  }, [user, isAdmin]);
 
   // Auth listener & User bootstrap
   useEffect(() => {
@@ -774,6 +676,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setDevelopersList([]);
         setDeveloperInvites([]);
         setWishlistIds([]);
+        setLikedProductIds([]);
+        setLikedVideoIds([]);
         setStockAlertProductIds([]);
         setOrders([]);
         setSellerOrders([]);
@@ -875,14 +779,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return () => unsub();
   }, []);
 
-  // Auto-seed starter catalog when Admin signs in for the first time
+  // Clean up any leftover test/demo documents from Firestore once when Admin signs in
   useEffect(() => {
     if (!user || !isAdmin || !firestoreLoadedProducts) return;
-    if (publishedProducts.length === 0 && !autoSeedTriggeredRef.current) {
+    if (!autoSeedTriggeredRef.current) {
       autoSeedTriggeredRef.current = true;
       void seedStarterCatalog();
     }
-  }, [user, isAdmin, firestoreLoadedProducts, publishedProducts.length, seedStarterCatalog]);
+  }, [user, isAdmin, firestoreLoadedProducts, seedStarterCatalog]);
 
   // Public Firestore listeners
   useEffect(() => {
@@ -976,12 +880,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       )
     );
 
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'storeStatuses'), where('active', '==', true)),
+        (snap) => {
+          setActiveStoreStatuses(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StoreStatus, 'id'>) })));
+          setFirestoreLoadedStatuses(true);
+        },
+        () => {
+          setFirestoreLoadedStatuses(true);
+        }
+      )
+    );
+
     return () => unsubs.forEach((u) => u());
   }, []);
 
   // Authenticated User-scoped Firestore listeners
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user) {
+      notificationsHydratedRef.current = false;
+      seenNotifIdsRef.current.clear();
+      setNotifications([]);
+      return;
+    }
+    notificationsHydratedRef.current = false;
+    seenNotifIdsRef.current.clear();
     const unsubs: Unsubscribe[] = [];
 
     unsubs.push(
@@ -1021,6 +945,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           setWishlistIds(snap.docs.map((d) => d.id));
         },
         (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/wishlist`)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'users', user.uid, 'likedProducts'),
+        (snap) => {
+          setLikedProductIds(snap.docs.map((d) => d.id));
+        },
+        () => {}
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'users', user.uid, 'likedVideos'),
+        (snap) => {
+          setLikedVideoIds(snap.docs.map((d) => d.id));
+        },
+        () => {}
       )
     );
 
@@ -1098,7 +1042,40 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       onSnapshot(
         query(collection(db, 'notifications'), where('userId', '==', user.uid)),
         (snap) => {
-          setNotifications(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>) })));
+          const nextList = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<NotificationItem, 'id'>),
+          }));
+          setNotifications(nextList);
+
+          if (!notificationsHydratedRef.current) {
+            for (const item of nextList) {
+              seenNotifIdsRef.current.add(item.id);
+            }
+            notificationsHydratedRef.current = true;
+            return;
+          }
+
+          const prefs = notificationPrefsRef.current;
+          for (const item of nextList) {
+            if (seenNotifIdsRef.current.has(item.id)) continue;
+            seenNotifIdsRef.current.add(item.id);
+            if (item.read) continue;
+
+            const category = mapNotificationTypeToCategory(item.type);
+            if (!prefs.enabled || !prefs.categories[category]) continue;
+
+            if (prefs.soundEnabled && prefs.tone !== 'silencio') {
+              playNotificationTone(prefs.tone);
+            }
+            pushToast('info', `${item.title}: ${item.message}`);
+            void triggerDeviceNotification({
+              title: item.title,
+              body: item.message,
+              tag: item.id,
+              url: '/',
+            });
+          }
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
       )
@@ -1496,6 +1473,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
 
+      const modCheck = checkProhibitedContent([cleanName, input.description, input.nicheCategory]);
+      if (!modCheck.allowed) {
+        pushToast('error', modCheck.message || 'Contenido restringido por política de la plataforma.');
+        return null;
+      }
+
       const storeId = sanitizeId(`store-${activeUser.uid.slice(0, 8)}-${Date.now()}`);
       const rawSlug = sanitizeId(cleanName).toLowerCase().replace(/_/g, '-').replace(/^-+|-+$/g, '');
       const fallbackSlug = storeId.toLowerCase().replace(/_/g, '-');
@@ -1583,6 +1566,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const saveStoreSettings = useCallback(
     async (storeId: string, patch: Partial<Store>) => {
       if (!user) return;
+      const modCheck = checkProhibitedContent([
+        patch.name,
+        patch.description,
+        patch.nicheCategory,
+      ]);
+      if (!modCheck.allowed) {
+        pushToast('error', modCheck.message || 'Contenido restringido por política de la plataforma.');
+        return;
+      }
+
       const sanitizedPatch: Record<string, unknown> = {};
 
       if (patch.name !== undefined) {
@@ -2218,6 +2211,25 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         (input.storeId ? stores.find((s) => s.id === input.storeId) : null) || myStore || stores[0];
       if (!targetStore) throw new Error('Crea tu tienda primero antes de publicar productos.');
 
+      const modCheck = checkProhibitedContent([
+        input.name,
+        input.shortDescription,
+        input.description,
+        input.category,
+        input.brand,
+        input.tags,
+      ]);
+      if (!modCheck.allowed) {
+        throw new Error(modCheck.message || 'Artículo restringido por políticas de Kora Mercado.');
+      }
+
+      const cleanImages = Array.isArray(input.images)
+        ? input.images.map((u) => String(u || '').trim()).filter(Boolean).slice(0, 8)
+        : [];
+      if (cleanImages.length === 0) {
+        throw new Error('Debes subir o agregar al menos una fotografía de tu artículo.');
+      }
+
       const isNew = !input.id;
       const productId = input.id ? sanitizeId(input.id) : sanitizeId(`prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
 
@@ -2232,9 +2244,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         condition: input.condition === 'usado' || input.condition === 'servicio' ? input.condition : 'nuevo',
         brand: String(input.brand || targetStore.name).trim().slice(0, MAX_LENGTHS.brand),
         tags: Array.isArray(input.tags) ? input.tags.slice(0, 10) : [],
-        images: Array.isArray(input.images) && input.images.length > 0
-          ? input.images.slice(0, 8)
-          : ['/src/assets/images/product_coffee_roaster_1795846199429.jpg'],
+        images: cleanImages,
         videoUrl: String(input.videoUrl || '').trim().slice(0, 500),
         price: Math.max(0, Number(input.price) || 0),
         salePrice: Number(input.salePrice) > 0 ? Number(input.salePrice) : 0,
@@ -2395,6 +2405,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const saveVideo = useCallback(
     async (video: Omit<CommercialVideo, 'id' | 'likesCount' | 'sharesCount' | 'viewsCount' | 'createdAt'>) => {
       if (!user) return;
+      const modCheck = checkProhibitedContent([video.title, video.caption]);
+      if (!modCheck.allowed) {
+        pushToast('error', modCheck.message || 'Reel bloqueado por políticas de Kora Mercado.');
+        return;
+      }
       const videoId = sanitizeId(`vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
       try {
         await setDoc(doc(db, 'videos', videoId), {
@@ -2556,6 +2571,84 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [user]
   );
 
+  const markAllNotificationsRead = useCallback(async () => {
+    if (!user) return;
+    const unread = notifications.filter((n) => !n.read);
+    if (unread.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      for (const item of unread.slice(0, 450)) {
+        batch.update(doc(db, 'notifications', item.id), { read: true });
+      }
+      await batch.commit();
+      pushToast('success', 'Todas las notificaciones marcadas como leídas.');
+    } catch {
+      // Non-blocking bulk read
+    }
+  }, [user, notifications, pushToast]);
+
+  const updateNotificationPrefs = useCallback(
+    (patch: Partial<NotificationPreferences>) => {
+      setNotificationPrefs((prev) => {
+        const next: NotificationPreferences = {
+          ...prev,
+          ...patch,
+          categories: patch.categories ? { ...prev.categories, ...patch.categories } : prev.categories,
+        };
+        saveNotificationPrefs(next);
+        notificationPrefsRef.current = next;
+        if (typeof patch.enabled === 'boolean' && user) {
+          updateDoc(doc(db, 'users', user.uid, 'private', 'info'), {
+            notificationsEnabled: patch.enabled,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+        return next;
+      });
+    },
+    [user]
+  );
+
+  const requestBrowserNotificationPermission = useCallback(async () => {
+    const result = await requestBrowserPermission();
+    if (result === 'granted') {
+      updateNotificationPrefs({ enabled: true });
+      if (notificationPrefsRef.current.soundEnabled && notificationPrefsRef.current.tone !== 'silencio') {
+        playNotificationTone(notificationPrefsRef.current.tone);
+      }
+      void triggerDeviceNotification({
+        title: 'Kora Mercado',
+        body: 'Las notificaciones en tu dispositivo quedaron activadas correctamente.',
+        tag: `kora-perm-${Date.now()}`,
+        url: '/',
+      });
+      pushToast('success', 'Notificaciones del dispositivo activadas.');
+    } else if (result === 'denied') {
+      pushToast('error', 'El navegador bloqueó las notificaciones. Puedes habilitarlas en los ajustes del sitio.');
+    } else if (result === 'unsupported') {
+      pushToast('info', 'Este navegador solo muestra alertas dentro de la aplicación.');
+    }
+    return result;
+  }, [pushToast, updateNotificationPrefs]);
+
+  const sendTestNotification = useCallback(async () => {
+    const prefs = notificationPrefsRef.current;
+    if (prefs.soundEnabled && prefs.tone !== 'silencio') {
+      playNotificationTone(prefs.tone);
+    }
+    const sent = await triggerDeviceNotification({
+      title: 'Prueba de notificación · Kora Mercado',
+      body: 'Así sonarán y aparecerán tus avisos configurados.',
+      tag: `kora-test-${Date.now()}`,
+      url: '/',
+    });
+    if (sent) {
+      pushToast('success', 'Notificación de prueba enviada al dispositivo.');
+    } else {
+      pushToast('info', 'Aviso visual de prueba dentro de la app (activa el permiso del navegador para recibirlos fuera).');
+    }
+  }, [pushToast]);
+
   const recordReferralClick = useCallback(async (channel: string, productId?: string, storeId?: string) => {
     try {
       const refCode = new URLSearchParams(window.location.search).get('ref') || 'direct-share';
@@ -2588,6 +2681,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const plan = adSettings.plans.find((p) => p.id === input.planId) || adSettings.plans[0];
       if (!plan) {
         pushToast('error', 'Selecciona un plan de publicidad válido.');
+        return false;
+      }
+
+      const modCheck = checkProhibitedContent([
+        input.title,
+        input.subtitle,
+        input.ctaLabel,
+        input.customBusinessName,
+      ]);
+      if (!modCheck.allowed) {
+        pushToast('error', modCheck.message || 'Anuncio bloqueado por políticas de Kora Mercado.');
         return false;
       }
 
@@ -2902,7 +3006,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const recipientUid = isBuyer ? chat.sellerId : chat.buyerId;
         if (recipientUid && recipientUid !== activeUser.uid) {
           try {
-            await setDoc(doc(db, 'notifications', `chat-${chatId}-${Date.now()}`), {
+            const notifId = sanitizeId(`chat-${chatId}-${Date.now()}`);
+            await setDoc(doc(db, 'notifications', notifId), {
               userId: recipientUid,
               audience: isBuyer ? 'seller' : 'customer',
               type: 'chat_message',
@@ -3017,6 +3122,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           viewsCount: Math.max(0, Math.round(Number(liveProd.viewsCount) || 0)) + 1,
           updatedAt: serverTimestamp(),
         });
+        if (liveProd.sellerId && liveProd.sellerId !== user.uid) {
+          const notifId = sanitizeId(`vw-${productId.slice(0, 18)}-${user.uid.slice(0, 8)}-${Date.now()}`);
+          setDoc(doc(db, 'notifications', notifId), {
+            userId: liveProd.sellerId,
+            audience: 'seller',
+            type: 'product_view',
+            title: 'Nueva vista en tu publicación',
+            message: `Alguien visitó "${liveProd.name.slice(0, 90)}" en tu tienda.`,
+            read: false,
+            linkView: 'home',
+            createdAt: serverTimestamp(),
+          }).catch(() => {});
+        }
       } catch {
         // Non-blocking visit analytics
       }
@@ -3171,6 +3289,429 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [user, stores, isAdmin, pushToast]
   );
 
+  const markStatusViewed = useCallback((statusId: string) => {
+    setViewedStatusIds((prev) => {
+      if (prev.includes(statusId)) return prev;
+      const next = [...prev.slice(-199), statusId];
+      try {
+        localStorage.setItem('kora_seen_statuses_v1', JSON.stringify(next));
+      } catch {
+        // Ignore storage quota error
+      }
+      return next;
+    });
+  }, []);
+
+  const createStoreStatus = useCallback(
+    async (input: {
+      storeId: string;
+      mediaType: 'image' | 'text';
+      mediaUrl?: string;
+      bgColor?: string;
+      caption: string;
+      productId?: string;
+    }): Promise<boolean> => {
+      let activeUser = user || auth.currentUser;
+      if (!activeUser) {
+        try {
+          const cred = await signInWithPopup(auth, googleProvider);
+          activeUser = cred.user;
+        } catch {
+          pushToast('info', 'Inicia sesión con Google para publicar un estado.');
+          return false;
+        }
+      }
+      const targetStore = stores.find((s) => s.id === input.storeId) || myStore;
+      if (!targetStore) {
+        pushToast('error', 'Selecciona una tienda válida para publicar tu estado.');
+        return false;
+      }
+      const cleanCaption = input.caption.trim().slice(0, 280);
+      if (input.mediaType === 'text' && !cleanCaption) {
+        pushToast('error', 'Escribe un texto para publicar tu estado.');
+        return false;
+      }
+      const modCheck = checkProhibitedContent([cleanCaption]);
+      if (!modCheck.allowed) {
+        pushToast('error', modCheck.message || 'Estado bloqueado por políticas de Kora Mercado.');
+        return false;
+      }
+      if (input.mediaType === 'image' && !input.mediaUrl?.trim()) {
+        pushToast('error', 'Sube o selecciona una imagen para tu estado.');
+        return false;
+      }
+
+      const statusId = sanitizeId(`st-${activeUser.uid.slice(0, 6)}-${Date.now()}`);
+      try {
+        await setDoc(doc(db, 'storeStatuses', statusId), {
+          storeId: sanitizeId(targetStore.id),
+          sellerId: activeUser.uid,
+          storeName: targetStore.name.slice(0, 100),
+          storeLogoUrl: (targetStore.logoUrl || '').slice(0, 500),
+          mediaType: input.mediaType,
+          mediaUrl: (input.mediaUrl || '').trim().slice(0, 500),
+          bgColor: (input.bgColor || '#0F766E').slice(0, 30),
+          caption: cleanCaption,
+          productId: input.productId ? sanitizeId(input.productId) : '',
+          viewsCount: 0,
+          active: true,
+          expiresAtMs: Date.now() + 24 * 60 * 60 * 1000,
+          createdAt: serverTimestamp(),
+        });
+        pushToast('success', 'Estado publicado por 24 horas.');
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `storeStatuses/${statusId}`);
+        return false;
+      }
+    },
+    [user, stores, myStore, pushToast]
+  );
+
+  const deleteStoreStatus = useCallback(
+    async (statusId: string) => {
+      if (!user) return;
+      try {
+        await deleteDoc(doc(db, 'storeStatuses', statusId));
+        pushToast('info', 'Estado eliminado.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `storeStatuses/${statusId}`);
+      }
+    },
+    [user, pushToast]
+  );
+
+  const toggleProductLike = useCallback(
+    async (productId: string) => {
+      let activeUser = user || auth.currentUser;
+      if (!activeUser) {
+        try {
+          const cred = await signInWithPopup(auth, googleProvider);
+          activeUser = cred.user;
+        } catch {
+          pushToast('info', 'Inicia sesión con Google para dar Me gusta.');
+          return;
+        }
+      }
+
+      const isCurrentlyLiked = likedProductIds.includes(productId);
+      const isLiveInFirestore = publishedProducts.some((p) => p.id === productId);
+
+      if (!isLiveInFirestore) {
+        setLikedProductIds((prev) =>
+          isCurrentlyLiked ? prev.filter((id) => id !== productId) : [...prev, productId]
+        );
+        setFallbackLikesDelta((prev) => ({
+          ...prev,
+          [productId]: (prev[productId] || 0) + (isCurrentlyLiked ? -1 : 1),
+        }));
+        return;
+      }
+
+      const liveProd = publishedProducts.find((p) => p.id === productId);
+      const currentCount = Math.max(0, Math.round(Number(liveProd?.likesCount || 0)));
+      const nextCount = isCurrentlyLiked ? Math.max(0, currentCount - 1) : currentCount + 1;
+
+      try {
+        const likeRef = doc(db, 'users', activeUser.uid, 'likedProducts', productId);
+        if (isCurrentlyLiked) {
+          await deleteDoc(likeRef);
+        } else {
+          await setDoc(likeRef, {
+            userId: activeUser.uid,
+            targetId: productId,
+            createdAt: serverTimestamp(),
+          });
+        }
+        await updateDoc(doc(db, 'products', productId), {
+          likesCount: nextCount,
+          updatedAt: serverTimestamp(),
+        });
+        if (!isCurrentlyLiked && liveProd?.sellerId && liveProd.sellerId !== activeUser.uid) {
+          const likerName = (activeUser.displayName || 'Un cliente').slice(0, 40);
+          const notifId = sanitizeId(`lk-${productId.slice(0, 16)}-${activeUser.uid.slice(0, 8)}-${Date.now()}`);
+          setDoc(doc(db, 'notifications', notifId), {
+            userId: liveProd.sellerId,
+            audience: 'seller',
+            type: 'product_like',
+            title: 'Nuevo Me gusta en tu artículo',
+            message: `${likerName} le dio Me gusta a "${liveProd.name.slice(0, 80)}".`,
+            read: false,
+            linkView: 'home',
+            createdAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `products/${productId}/likes`);
+      }
+    },
+    [user, likedProductIds, publishedProducts, pushToast]
+  );
+
+  const toggleVideoLike = useCallback(
+    async (videoId: string) => {
+      let activeUser = user || auth.currentUser;
+      if (!activeUser) {
+        try {
+          const cred = await signInWithPopup(auth, googleProvider);
+          activeUser = cred.user;
+        } catch {
+          pushToast('info', 'Inicia sesión con Google para dar Me gusta al reel.');
+          return;
+        }
+      }
+
+      const isCurrentlyLiked = likedVideoIds.includes(videoId);
+      const liveVideo = activeVideos.find((v) => v.id === videoId);
+      if (!liveVideo) {
+        setLikedVideoIds((prev) =>
+          isCurrentlyLiked ? prev.filter((id) => id !== videoId) : [...prev, videoId]
+        );
+        setFallbackLikesDelta((prev) => ({
+          ...prev,
+          [videoId]: (prev[videoId] || 0) + (isCurrentlyLiked ? -1 : 1),
+        }));
+        return;
+      }
+
+      const currentCount = Math.max(0, Math.round(Number(liveVideo.likesCount || 0)));
+      const nextCount = isCurrentlyLiked ? Math.max(0, currentCount - 1) : currentCount + 1;
+      try {
+        const likeRef = doc(db, 'users', activeUser.uid, 'likedVideos', videoId);
+        if (isCurrentlyLiked) {
+          await deleteDoc(likeRef);
+        } else {
+          await setDoc(likeRef, {
+            userId: activeUser.uid,
+            targetId: videoId,
+            createdAt: serverTimestamp(),
+          });
+        }
+        await updateDoc(doc(db, 'videos', videoId), {
+          likesCount: nextCount,
+        });
+        if (!isCurrentlyLiked && liveVideo.sellerId && liveVideo.sellerId !== activeUser.uid) {
+          const likerName = (activeUser.displayName || 'Un cliente').slice(0, 40);
+          const notifId = sanitizeId(`vlk-${videoId.slice(0, 16)}-${activeUser.uid.slice(0, 8)}-${Date.now()}`);
+          setDoc(doc(db, 'notifications', notifId), {
+            userId: liveVideo.sellerId,
+            audience: 'seller',
+            type: 'video_like',
+            title: 'Nuevo Me gusta en tu reel',
+            message: `${likerName} le dio Me gusta a tu reel "${liveVideo.title.slice(0, 80)}".`,
+            read: false,
+            linkView: 'videos',
+            createdAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `videos/${videoId}/likes`);
+      }
+    },
+    [user, likedVideoIds, activeVideos, pushToast]
+  );
+
+  const addProductComment = useCallback(
+    async (productId: string, text: string): Promise<boolean> => {
+      const cleanText = text.trim().slice(0, 600);
+      if (!cleanText) return false;
+      let activeUser = user || auth.currentUser;
+      if (!activeUser) {
+        try {
+          const cred = await signInWithPopup(auth, googleProvider);
+          activeUser = cred.user;
+        } catch {
+          pushToast('info', 'Inicia sesión con Google para comentar en la publicación.');
+          return false;
+        }
+      }
+
+      const isLiveInFirestore = publishedProducts.some((p) => p.id === productId);
+      const commentId = sanitizeId(`cmt-${activeUser.uid.slice(0, 6)}-${Date.now()}`);
+      const authorName = (activeUser.displayName || activeUser.email?.split('@')[0] || 'Cliente Kora').slice(0, 100);
+      const authorPhoto = (activeUser.photoURL || '').slice(0, 500);
+
+      if (!isLiveInFirestore) {
+        const key = `product:${productId}`;
+        setFallbackCommentsByTarget((prev) => ({
+          ...prev,
+          [key]: [
+            ...(prev[key] || []),
+            {
+              id: commentId,
+              userId: activeUser!.uid,
+              authorName,
+              authorPhoto,
+              text: cleanText,
+              createdAt: new Date(),
+            },
+          ],
+        }));
+        pushToast('success', 'Comentario publicado.');
+        return true;
+      }
+
+      try {
+        await setDoc(doc(db, 'products', productId, 'comments', commentId), {
+          userId: activeUser.uid,
+          authorName,
+          authorPhoto,
+          text: cleanText,
+          createdAt: serverTimestamp(),
+        });
+        const liveProd = publishedProducts.find((p) => p.id === productId);
+        if (liveProd?.sellerId && liveProd.sellerId !== activeUser.uid) {
+          const notifId = sanitizeId(`cmt-${productId.slice(0, 16)}-${activeUser.uid.slice(0, 8)}-${Date.now()}`);
+          setDoc(doc(db, 'notifications', notifId), {
+            userId: liveProd.sellerId,
+            audience: 'seller',
+            type: 'product_comment',
+            title: `Nuevo comentario en ${liveProd.name.slice(0, 60)}`,
+            message: `${authorName.slice(0, 40)}: ${cleanText.slice(0, 160)}`,
+            read: false,
+            linkView: 'home',
+            createdAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+        pushToast('success', 'Comentario publicado.');
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `products/${productId}/comments/${commentId}`);
+        return false;
+      }
+    },
+    [user, publishedProducts, pushToast]
+  );
+
+  const addVideoComment = useCallback(
+    async (videoId: string, text: string): Promise<boolean> => {
+      const cleanText = text.trim().slice(0, 600);
+      if (!cleanText) return false;
+      let activeUser = user || auth.currentUser;
+      if (!activeUser) {
+        try {
+          const cred = await signInWithPopup(auth, googleProvider);
+          activeUser = cred.user;
+        } catch {
+          pushToast('info', 'Inicia sesión con Google para comentar en este reel.');
+          return false;
+        }
+      }
+
+      const isLiveInFirestore = activeVideos.some((v) => v.id === videoId);
+      const commentId = sanitizeId(`vcmt-${activeUser.uid.slice(0, 6)}-${Date.now()}`);
+      const authorName = (activeUser.displayName || activeUser.email?.split('@')[0] || 'Cliente Kora').slice(0, 100);
+      const authorPhoto = (activeUser.photoURL || '').slice(0, 500);
+
+      if (!isLiveInFirestore) {
+        const key = `video:${videoId}`;
+        setFallbackCommentsByTarget((prev) => ({
+          ...prev,
+          [key]: [
+            ...(prev[key] || []),
+            {
+              id: commentId,
+              userId: activeUser!.uid,
+              authorName,
+              authorPhoto,
+              text: cleanText,
+              createdAt: new Date(),
+            },
+          ],
+        }));
+        pushToast('success', 'Comentario publicado en el reel.');
+        return true;
+      }
+
+      try {
+        await setDoc(doc(db, 'videos', videoId, 'comments', commentId), {
+          userId: activeUser.uid,
+          authorName,
+          authorPhoto,
+          text: cleanText,
+          createdAt: serverTimestamp(),
+        });
+        const liveVideo = activeVideos.find((v) => v.id === videoId);
+        if (liveVideo?.sellerId && liveVideo.sellerId !== activeUser.uid) {
+          const notifId = sanitizeId(`vcmt-${videoId.slice(0, 16)}-${activeUser.uid.slice(0, 8)}-${Date.now()}`);
+          setDoc(doc(db, 'notifications', notifId), {
+            userId: liveVideo.sellerId,
+            audience: 'seller',
+            type: 'video_comment',
+            title: `Nuevo comentario en tu reel`,
+            message: `${authorName.slice(0, 40)}: ${cleanText.slice(0, 160)}`,
+            read: false,
+            linkView: 'videos',
+            createdAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+        pushToast('success', 'Comentario publicado en el reel.');
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `videos/${videoId}/comments/${commentId}`);
+        return false;
+      }
+    },
+    [user, activeVideos, pushToast]
+  );
+
+  const openChatWithStore = useCallback(
+    async (store: Store, initialMessage?: string, product?: Product) => {
+      let activeUser = user || auth.currentUser;
+      if (!activeUser) {
+        try {
+          const cred = await signInWithPopup(auth, googleProvider);
+          activeUser = cred.user;
+        } catch {
+          pushToast('info', 'Inicia sesión con Google para enviar un mensaje al vendedor.');
+          return;
+        }
+      }
+
+      const sellerId = store.ownerId || product?.sellerId || 'kora-starter-seller';
+      const storeName = store.name.trim().slice(0, 100);
+      const prodPart = product ? product.id.slice(0, 20) : store.id.slice(0, 20);
+      const chatId = sanitizeId(
+        `chat-${activeUser.uid.slice(0, 14)}-${sellerId.slice(0, 14)}-${prodPart}`
+      );
+
+      try {
+        const chatRef = doc(db, 'chats', chatId);
+        const snap = await getDoc(chatRef);
+        if (!snap.exists()) {
+          await setDoc(chatRef, {
+            buyerId: activeUser.uid,
+            buyerName: (activeUser.displayName || activeUser.email?.split('@')[0] || 'Comprador').slice(0, 100),
+            sellerId,
+            storeId: store.id,
+            storeName,
+            productId: product ? product.id.slice(0, 128) : '',
+            productName: product ? product.name.slice(0, MAX_LENGTHS.productName) : '',
+            productImage: (product?.images?.[0] || store.logoUrl || '').slice(0, 500),
+            lastMessageText: '',
+            lastSenderId: activeUser.uid,
+            buyerUnreadCount: 0,
+            sellerUnreadCount: 0,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        setSelectedProduct(null);
+        setActiveChatId(chatId);
+        setChatTab('direct');
+        setAiOpen(true);
+
+        if (initialMessage && initialMessage.trim()) {
+          await sendDirectChatMessage(chatId, initialMessage.trim());
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `chats/${chatId}`);
+      }
+    },
+    [user, pushToast, sendDirectChatMessage]
+  );
+
   const deleteSellerAgendaItem = useCallback(
     async (itemId: string) => {
       if (!user) return;
@@ -3275,6 +3816,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       toggleCouponActive,
       savePlatformConfig,
       markNotificationRead,
+      markAllNotificationsRead,
+      notificationPrefs,
+      updateNotificationPrefs,
+      notificationModalOpen,
+      setNotificationModalOpen,
+      requestBrowserNotificationPermission,
+      sendTestNotification,
       recordReferralClick,
       adSettings,
       activeStoreAds,
@@ -3305,6 +3853,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       openChatWithSeller,
       sendDirectChatMessage,
       markChatRead,
+      storeStatuses,
+      viewedStatusIds,
+      likedProductIds,
+      likedVideoIds,
+      fallbackCommentsByTarget,
+      markStatusViewed,
+      createStoreStatus,
+      deleteStoreStatus,
+      toggleProductLike,
+      toggleVideoLike,
+      addProductComment,
+      addVideoComment,
+      openChatWithStore,
     }),
     [
       user,
@@ -3384,6 +3945,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       toggleCouponActive,
       savePlatformConfig,
       markNotificationRead,
+      markAllNotificationsRead,
+      notificationPrefs,
+      updateNotificationPrefs,
+      notificationModalOpen,
+      setNotificationModalOpen,
+      requestBrowserNotificationPermission,
+      sendTestNotification,
       recordReferralClick,
       adSettings,
       activeStoreAds,
@@ -3414,6 +3982,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       openChatWithSeller,
       sendDirectChatMessage,
       markChatRead,
+      storeStatuses,
+      viewedStatusIds,
+      likedProductIds,
+      likedVideoIds,
+      fallbackCommentsByTarget,
+      markStatusViewed,
+      createStoreStatus,
+      deleteStoreStatus,
+      toggleProductLike,
+      toggleVideoLike,
+      addProductComment,
+      addVideoComment,
+      openChatWithStore,
     ]
   );
 

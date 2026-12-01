@@ -43,7 +43,7 @@ export function CartCheckoutDrawer() {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('sinpe');
   const [couponCode, setCouponCode] = useState('');
   const [useCredits, setUseCredits] = useState(false);
-  const [creditsInput, setCreditsInput] = useState(0);
+  const [creditsInputStr, setCreditsInputStr] = useState('');
   const [notes, setNotes] = useState('');
   const [paymentProofUrl, setPaymentProofUrl] = useState('');
   const [uploadingProof, setUploadingProof] = useState(false);
@@ -85,7 +85,10 @@ export function CartCheckoutDrawer() {
     privateInfo?.creditsBalance || 0,
     Math.max(0, subtotal - discountAmount)
   );
-  const effectiveCredits = useCredits ? Math.min(creditsInput || maxUsableCredits, maxUsableCredits) : 0;
+  const parsedCreditsInput = creditsInputStr.trim() === '' ? 0 : Number(creditsInputStr);
+  const effectiveCredits = useCredits
+    ? Math.min(Number.isFinite(parsedCreditsInput) ? parsedCreditsInput : 0, maxUsableCredits)
+    : 0;
 
   const selectedZone =
     config.shippingZones.find((z) => z.id === shippingZoneId) || config.shippingZones[0];
@@ -431,20 +434,26 @@ export function CartCheckoutDrawer() {
                         checked={useCredits}
                         onChange={(e) => {
                           setUseCredits(e.target.checked);
-                          setCreditsInput(maxUsableCredits);
+                          setCreditsInputStr(e.target.checked ? String(maxUsableCredits) : '');
                         }}
                         className="accent-teal-700"
                       />
                     </label>
                     {useCredits && (
                       <input
-                        type="number"
-                        min={0}
-                        max={maxUsableCredits}
-                        value={creditsInput}
-                        onChange={(e) =>
-                          setCreditsInput(Math.min(maxUsableCredits, Math.max(0, Number(e.target.value))))
-                        }
+                        type="text"
+                        inputMode="numeric"
+                        value={creditsInputStr}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/\D/g, '');
+                          if (raw === '') {
+                            setCreditsInputStr('');
+                            return;
+                          }
+                          const num = Number(raw);
+                          setCreditsInputStr(String(Math.min(maxUsableCredits, num)));
+                        }}
+                        placeholder={`Máx. ${maxUsableCredits}`}
                         className="w-full px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-mono-num"
                       />
                     )}
