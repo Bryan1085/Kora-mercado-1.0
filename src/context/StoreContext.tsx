@@ -34,6 +34,7 @@ import {
   type CommercialVideo,
   type Coupon,
   type CurrencyCode,
+  type DeletedProductRecord,
   type DeveloperAdminRecord,
   type DeveloperInvite,
   type DirectChat,
@@ -47,6 +48,8 @@ import {
   type Product,
   type ProductReview,
   type RewardsLedgerEntry,
+  type SellerAgendaItem,
+  type SellerContact,
   type SellerProfile,
   type Store,
   type StoreAdCampaign,
@@ -171,6 +174,9 @@ interface StoreContextValue {
   coupons: Coupon[];
   notifications: NotificationItem[];
   allUsers: UserProfile[];
+  deletedProducts: DeletedProductRecord[];
+  sellerContacts: SellerContact[];
+  sellerAgenda: SellerAgendaItem[];
   usingStarterFallback: boolean;
 
   // Auth & Profile
@@ -242,6 +248,34 @@ interface StoreContextValue {
   sendDirectChatMessage: (chatId: string, text: string) => Promise<void>;
   markChatRead: (chatId: string) => Promise<void>;
 
+  // Seller CRM, Agenda & Product View Analytics
+  trackProductView: (productId: string) => Promise<void>;
+  saveSellerContact: (input: {
+    id?: string;
+    storeId: string;
+    name: string;
+    phone?: string;
+    email?: string;
+    clientType: 'real' | 'potential';
+    interest?: string;
+    notes?: string;
+    source?: 'manual' | 'order' | 'chat';
+  }) => Promise<string | null>;
+  deleteSellerContact: (contactId: string) => Promise<void>;
+  saveSellerAgendaItem: (input: {
+    id?: string;
+    storeId: string;
+    title: string;
+    contactId?: string;
+    contactName?: string;
+    contactPhone?: string;
+    dueDate: string;
+    priority: 'normal' | 'alta';
+    status: 'pendiente' | 'completada';
+    notes?: string;
+  }) => Promise<string | null>;
+  deleteSellerAgendaItem: (itemId: string) => Promise<void>;
+
   // Developer Team Management
   developersList: DeveloperAdminRecord[];
   developerInvites: DeveloperInvite[];
@@ -311,6 +345,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [developersList, setDevelopersList] = useState<DeveloperAdminRecord[]>([]);
   const [developerInvites, setDeveloperInvites] = useState<DeveloperInvite[]>([]);
   const autoSeedTriggeredRef = useRef(false);
+  const viewedProductIdsRef = useRef<Set<string>>(new Set());
 
   // Collections state
   const [config, setConfig] = useState<PlatformConfig>(DEFAULT_PLATFORM_CONFIG);
@@ -347,6 +382,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [publicStoreAds, setPublicStoreAds] = useState<StoreAdCampaign[]>([]);
   const [ownStoreAds, setOwnStoreAds] = useState<StoreAdCampaign[]>([]);
   const [adminStoreAds, setAdminStoreAds] = useState<StoreAdCampaign[]>([]);
+  const [deletedProducts, setDeletedProducts] = useState<DeletedProductRecord[]>([]);
+  const [sellerContacts, setSellerContacts] = useState<SellerContact[]>([]);
+  const [sellerAgenda, setSellerAgenda] = useState<SellerAgendaItem[]>([]);
 
   const pushToast = useCallback((type: ToastMessage['type'], text: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -752,6 +790,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setBuyerChats([]);
         setSellerChats([]);
         setActiveChatId(null);
+        setDeletedProducts([]);
+        setSellerContacts([]);
+        setSellerAgenda([]);
         try {
           const raw = localStorage.getItem(GUEST_CART_KEY);
           setCart(raw ? JSON.parse(raw) : []);
@@ -1147,6 +1188,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (isAdmin) {
       unsubs.push(
         onSnapshot(
+          collection(db, 'deletedProducts'),
+          (snap) => {
+            setDeletedProducts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DeletedProductRecord, 'id'>) })));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'deletedProducts(admin)')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'sellerContacts'),
+          (snap) => {
+            setSellerContacts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SellerContact, 'id'>) })));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'sellerContacts(admin)')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'sellerAgenda'),
+          (snap) => {
+            setSellerAgenda(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SellerAgendaItem, 'id'>) })));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'sellerAgenda(admin)')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
           collection(db, 'orders'),
           (snap) => {
             setAllOrders(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) })));
@@ -1206,6 +1274,34 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             setDeveloperInvites(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DeveloperInvite, 'id'>) })));
           },
           (err) => handleFirestoreError(err, OperationType.LIST, 'developerInvites')
+        )
+      );
+    } else {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'deletedProducts'), where('sellerId', '==', user.uid)),
+          (snap) => {
+            setDeletedProducts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DeletedProductRecord, 'id'>) })));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'deletedProducts')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'sellerContacts'), where('sellerId', '==', user.uid)),
+          (snap) => {
+            setSellerContacts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SellerContact, 'id'>) })));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'sellerContacts')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'sellerAgenda'), where('sellerId', '==', user.uid)),
+          (snap) => {
+            setSellerAgenda(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SellerAgendaItem, 'id'>) })));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'sellerAgenda')
         )
       );
     }
@@ -2199,13 +2295,40 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     async (productId: string) => {
       if (!user) return;
       try {
+        let prod = [...publishedProducts, ...ownProducts, ...adminProducts].find((p) => p.id === productId);
+        if (!prod) {
+          const snap = await getDoc(doc(db, 'products', productId));
+          if (snap.exists()) {
+            prod = { id: snap.id, ...(snap.data() as Omit<Product, 'id'>) };
+          }
+        }
+        if (prod && prod.storeId) {
+          const recordId = sanitizeId(`del-${productId}-${Date.now()}`);
+          const effectivePrice =
+            prod.salePrice && prod.salePrice > 0 && prod.salePrice < prod.price
+              ? prod.salePrice
+              : prod.price || 0;
+          await setDoc(doc(db, 'deletedProducts', recordId), {
+            productId: sanitizeId(productId),
+            storeId: sanitizeId(prod.storeId),
+            sellerId: sanitizeId(prod.sellerId || user.uid),
+            name: (prod.name || 'Producto eliminado').trim().slice(0, MAX_LENGTHS.productName) || 'Producto eliminado',
+            sku: (prod.sku || 'SIN-SKU').trim().slice(0, MAX_LENGTHS.sku) || 'SIN-SKU',
+            category: (prod.category || 'General').trim().slice(0, MAX_LENGTHS.category) || 'General',
+            price: Math.max(0, Number(effectivePrice) || 0),
+            salesCount: Math.max(0, Math.round(Number(prod.salesCount) || 0)),
+            viewsCount: Math.max(0, Math.round(Number(prod.viewsCount) || 0)),
+            image: (prod.images?.[0] || '').slice(0, 500),
+            deletedAt: serverTimestamp(),
+          });
+        }
         await deleteDoc(doc(db, 'products', productId));
-        pushToast('info', 'Producto eliminado del catálogo.');
+        pushToast('info', 'Producto eliminado del catálogo y registrado en el historial.');
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `products/${productId}`);
       }
     },
-    [user, pushToast]
+    [user, publishedProducts, ownProducts, adminProducts, pushToast]
   );
 
   const adjustInventory = useCallback(
@@ -2882,6 +3005,185 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [user, directChats]
   );
 
+  const trackProductView = useCallback(
+    async (productId: string) => {
+      if (!productId || !user || !user.emailVerified || usingStarterFallback) return;
+      if (viewedProductIdsRef.current.has(productId)) return;
+      const liveProd = publishedProducts.find((p) => p.id === productId);
+      if (!liveProd) return;
+      viewedProductIdsRef.current.add(productId);
+      try {
+        await updateDoc(doc(db, 'products', productId), {
+          viewsCount: Math.max(0, Math.round(Number(liveProd.viewsCount) || 0)) + 1,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-blocking visit analytics
+      }
+    },
+    [user, usingStarterFallback, publishedProducts]
+  );
+
+  const saveSellerContact = useCallback(
+    async (input: {
+      id?: string;
+      storeId: string;
+      name: string;
+      phone?: string;
+      email?: string;
+      clientType: 'real' | 'potential';
+      interest?: string;
+      notes?: string;
+      source?: 'manual' | 'order' | 'chat';
+    }): Promise<string | null> => {
+      if (!user) {
+        pushToast('info', 'Inicia sesión para guardar contactos de clientes.');
+        return null;
+      }
+      const cleanName = input.name.trim().slice(0, 120);
+      if (!cleanName) {
+        pushToast('error', 'Ingresa el nombre del cliente.');
+        return null;
+      }
+      const targetStore = stores.find((s) => s.id === input.storeId);
+      const sellerUid = isAdmin && targetStore?.ownerId ? targetStore.ownerId : user.uid;
+      const contactId = input.id
+        ? sanitizeId(input.id)
+        : sanitizeId(`ctc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+
+      try {
+        if (input.id) {
+          await updateDoc(doc(db, 'sellerContacts', contactId), {
+            name: cleanName,
+            phone: (input.phone || '').trim().slice(0, 40),
+            email: (input.email || '').trim().slice(0, 200),
+            clientType: input.clientType === 'real' ? 'real' : 'potential',
+            interest: (input.interest || '').trim().slice(0, 200),
+            notes: (input.notes || '').trim().slice(0, 1000),
+            source: input.source || 'manual',
+            updatedAt: serverTimestamp(),
+          });
+          pushToast('success', 'Contacto actualizado.');
+        } else {
+          await setDoc(doc(db, 'sellerContacts', contactId), {
+            storeId: sanitizeId(input.storeId),
+            sellerId: sanitizeId(sellerUid),
+            name: cleanName,
+            phone: (input.phone || '').trim().slice(0, 40),
+            email: (input.email || '').trim().slice(0, 200),
+            clientType: input.clientType === 'real' ? 'real' : 'potential',
+            interest: (input.interest || '').trim().slice(0, 200),
+            notes: (input.notes || '').trim().slice(0, 1000),
+            source: input.source || 'manual',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          pushToast('success', 'Contacto guardado en tu agenda de clientes.');
+        }
+        return contactId;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `sellerContacts/${contactId}`);
+        return null;
+      }
+    },
+    [user, stores, isAdmin, pushToast]
+  );
+
+  const deleteSellerContact = useCallback(
+    async (contactId: string) => {
+      if (!user) return;
+      try {
+        await deleteDoc(doc(db, 'sellerContacts', contactId));
+        pushToast('info', 'Contacto eliminado.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `sellerContacts/${contactId}`);
+      }
+    },
+    [user, pushToast]
+  );
+
+  const saveSellerAgendaItem = useCallback(
+    async (input: {
+      id?: string;
+      storeId: string;
+      title: string;
+      contactId?: string;
+      contactName?: string;
+      contactPhone?: string;
+      dueDate: string;
+      priority: 'normal' | 'alta';
+      status: 'pendiente' | 'completada';
+      notes?: string;
+    }): Promise<string | null> => {
+      if (!user) {
+        pushToast('info', 'Inicia sesión para gestionar tu agenda.');
+        return null;
+      }
+      const cleanTitle = input.title.trim().slice(0, 160);
+      const cleanDate = input.dueDate.trim().slice(0, 40);
+      if (!cleanTitle || !cleanDate) {
+        pushToast('error', 'Completa el título y la fecha del recordatorio.');
+        return null;
+      }
+      const targetStore = stores.find((s) => s.id === input.storeId);
+      const sellerUid = isAdmin && targetStore?.ownerId ? targetStore.ownerId : user.uid;
+      const itemId = input.id
+        ? sanitizeId(input.id)
+        : sanitizeId(`agd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+
+      try {
+        if (input.id) {
+          await updateDoc(doc(db, 'sellerAgenda', itemId), {
+            title: cleanTitle,
+            contactId: input.contactId ? sanitizeId(input.contactId) : '',
+            contactName: (input.contactName || '').trim().slice(0, 120),
+            contactPhone: (input.contactPhone || '').trim().slice(0, 40),
+            dueDate: cleanDate,
+            priority: input.priority === 'alta' ? 'alta' : 'normal',
+            status: input.status === 'completada' ? 'completada' : 'pendiente',
+            notes: (input.notes || '').trim().slice(0, 1000),
+            updatedAt: serverTimestamp(),
+          });
+          pushToast('success', 'Recordatorio actualizado.');
+        } else {
+          await setDoc(doc(db, 'sellerAgenda', itemId), {
+            storeId: sanitizeId(input.storeId),
+            sellerId: sanitizeId(sellerUid),
+            title: cleanTitle,
+            contactId: input.contactId ? sanitizeId(input.contactId) : '',
+            contactName: (input.contactName || '').trim().slice(0, 120),
+            contactPhone: (input.contactPhone || '').trim().slice(0, 40),
+            dueDate: cleanDate,
+            priority: input.priority === 'alta' ? 'alta' : 'normal',
+            status: input.status === 'completada' ? 'completada' : 'pendiente',
+            notes: (input.notes || '').trim().slice(0, 1000),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          pushToast('success', 'Actividad agregada a tu agenda.');
+        }
+        return itemId;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `sellerAgenda/${itemId}`);
+        return null;
+      }
+    },
+    [user, stores, isAdmin, pushToast]
+  );
+
+  const deleteSellerAgendaItem = useCallback(
+    async (itemId: string) => {
+      if (!user) return;
+      try {
+        await deleteDoc(doc(db, 'sellerAgenda', itemId));
+        pushToast('info', 'Actividad eliminada de la agenda.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `sellerAgenda/${itemId}`);
+      }
+    },
+    [user, pushToast]
+  );
+
   const value = useMemo<StoreContextValue>(
     () => ({
       user,
@@ -2940,6 +3242,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       coupons,
       notifications,
       allUsers,
+      deletedProducts,
+      sellerContacts,
+      sellerAgenda,
       usingStarterFallback,
       signInWithGoogle,
       logout,
@@ -2982,6 +3287,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       deleteStoreAd,
       saveAdSettings,
       trackAdMetric,
+      trackProductView,
+      saveSellerContact,
+      deleteSellerContact,
+      saveSellerAgendaItem,
+      deleteSellerAgendaItem,
       developersList,
       developerInvites,
       addDeveloper,
@@ -3041,6 +3351,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       coupons,
       notifications,
       allUsers,
+      deletedProducts,
+      sellerContacts,
+      sellerAgenda,
       usingStarterFallback,
       signInWithGoogle,
       logout,
@@ -3083,6 +3396,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       deleteStoreAd,
       saveAdSettings,
       trackAdMetric,
+      trackProductView,
+      saveSellerContact,
+      deleteSellerContact,
+      saveSellerAgendaItem,
+      deleteSellerAgendaItem,
       developersList,
       developerInvites,
       addDeveloper,

@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { MessageSquare } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { StoreProvider, useStore } from './context/StoreContext';
@@ -19,18 +19,27 @@ import { MobileBottomNav, OfflineIndicator, PWAInstallButton } from './component
 
 function DeepLinkHandler() {
   const { products, stores, setSelectedProduct, setSelectedStoreId, setActiveView } = useStore();
+  const handledRef = useRef(false);
 
   useEffect(() => {
+    if (handledRef.current) return;
     const params = new URLSearchParams(window.location.search);
     const prodId = params.get('product');
     const storeId = params.get('store');
 
     if (prodId && products.length > 0) {
       const found = products.find((p) => p.id === prodId);
-      if (found) setSelectedProduct(found);
+      if (found) {
+        handledRef.current = true;
+        setSelectedStoreId(null);
+        setActiveView('home');
+        setSelectedProduct(found);
+      }
     } else if (storeId && stores.length > 0) {
       const found = stores.find((s) => s.id === storeId);
       if (found) {
+        handledRef.current = true;
+        setSelectedProduct(null);
         setSelectedStoreId(found.id);
         setActiveView('store');
       }

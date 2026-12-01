@@ -25,6 +25,7 @@ export function ProductDetailModal() {
     setSelectedStoreId,
     setActiveView,
     openChatWithSeller,
+    trackProductView,
   } = useStore();
 
   const [activeImgIdx, setActiveImgIdx] = useState(0);
@@ -47,6 +48,8 @@ export function ProductDetailModal() {
     setChatDraft('');
     if (!selectedProduct) return;
 
+    void trackProductView(selectedProduct.id);
+
     const unsub = onSnapshot(
       query(collection(db, 'products', selectedProduct.id, 'reviews')),
       (snap) => {
@@ -57,7 +60,7 @@ export function ProductDetailModal() {
       }
     );
     return () => unsub();
-  }, [selectedProduct]);
+  }, [selectedProduct, trackProductView]);
 
   const related = useMemo(() => {
     if (!selectedProduct) return [];

@@ -460,6 +460,55 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidDeletedProduct(data) {
+      return data.keys().hasAll(['productId', 'storeId', 'sellerId', 'name', 'sku', 'category', 'price', 'salesCount', 'viewsCount', 'deletedAt'])
+        && data.keys().hasOnly(['productId', 'storeId', 'sellerId', 'name', 'sku', 'category', 'price', 'salesCount', 'viewsCount', 'image', 'deletedAt'])
+        && isValidId(data.productId)
+        && isValidId(data.storeId)
+        && isValidId(data.sellerId)
+        && isNonEmptyString(data.name, 160)
+        && isNonEmptyString(data.sku, 60)
+        && isNonEmptyString(data.category, 80)
+        && (data.price is int || data.price is float) && data.price >= 0
+        && data.salesCount is int && data.salesCount >= 0
+        && data.viewsCount is int && data.viewsCount >= 0
+        && isOptionalString(data, 'image', 500)
+        && data.deletedAt is timestamp;
+    }
+
+    function isValidSellerContact(data) {
+      return data.keys().hasAll(['storeId', 'sellerId', 'name', 'clientType', 'source', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['storeId', 'sellerId', 'name', 'phone', 'email', 'clientType', 'interest', 'notes', 'source', 'createdAt', 'updatedAt'])
+        && isValidId(data.storeId)
+        && isValidId(data.sellerId)
+        && isNonEmptyString(data.name, 120)
+        && isOptionalString(data, 'phone', 40)
+        && isOptionalString(data, 'email', 200)
+        && data.clientType in ['real', 'potential']
+        && isOptionalString(data, 'interest', 200)
+        && isOptionalString(data, 'notes', 1000)
+        && data.source in ['manual', 'order', 'chat']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSellerAgendaItem(data) {
+      return data.keys().hasAll(['storeId', 'sellerId', 'title', 'dueDate', 'priority', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['storeId', 'sellerId', 'title', 'contactId', 'contactName', 'contactPhone', 'dueDate', 'priority', 'status', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.storeId)
+        && isValidId(data.sellerId)
+        && isNonEmptyString(data.title, 160)
+        && isOptionalString(data, 'contactId', 128)
+        && isOptionalString(data, 'contactName', 120)
+        && isOptionalString(data, 'contactPhone', 40)
+        && isNonEmptyString(data.dueDate, 40)
+        && data.priority in ['normal', 'alta']
+        && data.status in ['pendiente', 'completada']
+        && isOptionalString(data, 'notes', 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /admins/{adminUid} {
@@ -617,7 +666,10 @@ service cloud.firestore {
             && incoming().salesCount >= existing().salesCount) ||
           // Verified review rating aggregation
           (incoming().diff(existing()).affectedKeys().hasOnly(['ratingAvg', 'ratingCount', 'updatedAt'])
-            && incoming().ratingCount == existing().ratingCount + 1)
+            && incoming().ratingCount == existing().ratingCount + 1) ||
+          // Verified product publication visit counter
+          (incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'updatedAt'])
+            && incoming().viewsCount == existing().viewsCount + 1)
         );
       allow delete: if isValidId(productId) && isVerifiedUser() && (existing().sellerId == request.auth.uid || isAdmin());
 
@@ -867,6 +919,53 @@ service cloud.firestore {
           && incoming().createdAt == request.time;
         allow update, delete: if isValidId(chatId) && isValidId(messageId) && isAdmin();
       }
+    }
+
+    match /deletedProducts/{recordId} {
+      allow get: if isValidId(recordId) && isSignedIn() && (existing().sellerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().sellerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(recordId) && isVerifiedUser()
+        && isValidDeletedProduct(incoming())
+        && (incoming().sellerId == request.auth.uid || isAdmin())
+        && incoming().deletedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(recordId) && isVerifiedUser() && (existing().sellerId == request.auth.uid || isAdmin());
+    }
+
+    match /sellerContacts/{contactId} {
+      allow get: if isValidId(contactId) && isSignedIn() && (existing().sellerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().sellerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(contactId) && isVerifiedUser()
+        && isValidSellerContact(incoming())
+        && (incoming().sellerId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(contactId) && isVerifiedUser()
+        && isValidSellerContact(incoming())
+        && incoming().sellerId == existing().sellerId
+        && incoming().storeId == existing().storeId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().sellerId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(contactId) && isVerifiedUser() && (existing().sellerId == request.auth.uid || isAdmin());
+    }
+
+    match /sellerAgenda/{itemId} {
+      allow get: if isValidId(itemId) && isSignedIn() && (existing().sellerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().sellerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(itemId) && isVerifiedUser()
+        && isValidSellerAgendaItem(incoming())
+        && (incoming().sellerId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(itemId) && isVerifiedUser()
+        && isValidSellerAgendaItem(incoming())
+        && incoming().sellerId == existing().sellerId
+        && incoming().storeId == existing().storeId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().sellerId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(itemId) && isVerifiedUser() && (existing().sellerId == request.auth.uid || isAdmin());
     }
   }
 }

@@ -465,6 +465,64 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["senderId", "senderName", "text", "createdAt"]
+    },
+    "DeletedProductRecord": {
+      "title": "DeletedProductRecord",
+      "description": "Historical record of a product deleted from a store, kept for seller analytics.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "price": { "type": "number" },
+        "salesCount": { "type": "integer" },
+        "viewsCount": { "type": "integer" },
+        "image": { "type": "string", "maxLength": 500 },
+        "deletedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "storeId", "sellerId", "name", "sku", "category", "price", "salesCount", "viewsCount", "deletedAt"]
+    },
+    "SellerContact": {
+      "title": "SellerContact",
+      "description": "Seller CRM contact record for real or potential customers of a specific store.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 200 },
+        "clientType": { "type": "string", "enum": ["real", "potential"] },
+        "interest": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "source": { "type": "string", "enum": ["manual", "order", "chat"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeId", "sellerId", "name", "clientType", "source", "createdAt", "updatedAt"]
+    },
+    "SellerAgendaItem": {
+      "title": "SellerAgendaItem",
+      "description": "Seller agenda entry, follow-up, appointment, or customer reminder scoped to a store.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "contactId": { "type": "string", "maxLength": 128 },
+        "contactName": { "type": "string", "maxLength": 120 },
+        "contactPhone": { "type": "string", "maxLength": 40 },
+        "dueDate": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "priority": { "type": "string", "enum": ["normal", "alta"] },
+        "status": { "type": "string", "enum": ["pendiente", "completada"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeId", "sellerId", "title", "dueDate", "priority", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -559,6 +617,18 @@
     "/chats/{chatId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/DirectChatMessage" },
       "description": "Messages within a buyer-to-seller conversation"
+    },
+    "/deletedProducts/{recordId}": {
+      "schema": { "$ref": "#/entities/DeletedProductRecord" },
+      "description": "Audit history of deleted products per store for seller analytics"
+    },
+    "/sellerContacts/{contactId}": {
+      "schema": { "$ref": "#/entities/SellerContact" },
+      "description": "Seller CRM directory for real and potential customers per store"
+    },
+    "/sellerAgenda/{itemId}": {
+      "schema": { "$ref": "#/entities/SellerAgendaItem" },
+      "description": "Seller appointments, follow-ups, and client reminders per store"
     }
   }
 }

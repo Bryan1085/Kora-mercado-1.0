@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -127,6 +127,11 @@ export function OnboardingModal() {
   const [step, setStep] = useState<'role' | 'seller_form'>('role');
   const [submitting, setSubmitting] = useState(false);
   const [tutorialIdx, setTutorialIdx] = useState(0);
+  const enteredViaSharedLinkRef = useRef<boolean>(
+    typeof window !== 'undefined' &&
+      (new URLSearchParams(window.location.search).has('product') ||
+        new URLSearchParams(window.location.search).has('store'))
+  );
 
   // Seller onboarding fields
   const [productType, setProductType] = useState<string>(SELLER_PRODUCT_TYPES[0]);
@@ -138,9 +143,14 @@ export function OnboardingModal() {
   const [deliveryEnabled, setDeliveryEnabled] = useState(true);
   const [description, setDescription] = useState('');
 
-  // Open role picker when onboarding hasn't been completed (first visit or after logout)
+  // Open role picker when onboarding hasn't been completed (skip automatically on shared links)
   useEffect(() => {
     if (!authReady) return;
+    if (enteredViaSharedLinkRef.current) {
+      localStorage.setItem(ONBOARDING_STORAGE_KEY, 'true');
+      setOpen(false);
+      return;
+    }
     if (myStore) {
       localStorage.setItem(ONBOARDING_STORAGE_KEY, 'true');
       setOpen(false);
@@ -153,9 +163,9 @@ export function OnboardingModal() {
     }
   }, [authReady, myStore, user]);
 
-  // Trigger role tutorial automatically the first time a newly signed-in / registered user enters with a role
+  // Trigger role tutorial automatically the first time a newly signed-in / registered user enters (skip on shared links)
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user || enteredViaSharedLinkRef.current) return;
     const derivedRole: 'buyer' | 'seller' | 'developer' = isAdmin
       ? 'developer'
       : myStore

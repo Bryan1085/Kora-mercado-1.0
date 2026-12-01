@@ -452,6 +452,52 @@ export interface DirectChatMessage {
   createdAt?: unknown;
 }
 
+export interface DeletedProductRecord {
+  id: string;
+  productId: string;
+  storeId: string;
+  sellerId: string;
+  name: string;
+  sku: string;
+  category: string;
+  price: number;
+  salesCount: number;
+  viewsCount: number;
+  image?: string;
+  deletedAt?: unknown;
+}
+
+export interface SellerContact {
+  id: string;
+  storeId: string;
+  sellerId: string;
+  name: string;
+  phone?: string;
+  email?: string;
+  clientType: 'real' | 'potential';
+  interest?: string;
+  notes?: string;
+  source: 'manual' | 'order' | 'chat';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SellerAgendaItem {
+  id: string;
+  storeId: string;
+  sellerId: string;
+  title: string;
+  contactId?: string;
+  contactName?: string;
+  contactPhone?: string;
+  dueDate: string;
+  priority: 'normal' | 'alta';
+  status: 'pendiente' | 'completada';
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export const MAX_LENGTHS = {
   id: 128,
   displayName: 100,
