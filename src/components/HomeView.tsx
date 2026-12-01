@@ -32,6 +32,181 @@ const COMMON_ZONES = [
   'Limón',
 ];
 
+type HeroSlideItem = {
+  id: string;
+  adId?: string;
+  storeId?: string;
+  storeName?: string;
+  contactWhatsapp?: string;
+  targetUrl?: string;
+  isManagedByApp?: boolean;
+  isSponsored?: boolean;
+  title: string;
+  subtitle: string;
+  ctaLabel?: string;
+  targetCategory?: string;
+  productId?: string;
+  mediaType?: 'image' | 'video';
+  mediaUrl: string;
+};
+
+interface HeroCarouselProps {
+  heroItems: HeroSlideItem[];
+  slideIntervalMs: number;
+  getExternalAdHref: (ad: { storeId?: string; targetUrl?: string; contactWhatsapp?: string; title?: string }) => string;
+  onOpenAdTarget: (ad: { id: string; storeId: string; productId?: string }) => void;
+  onTrackAdClick: (adId: string) => void;
+  onSelectProductById: (productId: string) => void;
+  onBrowseCategory: (category: string) => void;
+}
+
+function HeroCarousel({
+  heroItems,
+  slideIntervalMs,
+  getExternalAdHref,
+  onOpenAdTarget,
+  onTrackAdClick,
+  onSelectProductById,
+  onBrowseCategory,
+}: HeroCarouselProps) {
+  const [slideIdx, setSlideIdx] = useState(0);
+
+  useEffect(() => {
+    if (heroItems.length <= 1) return;
+    const interval = setInterval(() => {
+      setSlideIdx((prev) => (prev + 1) % heroItems.length);
+    }, Math.max(2500, slideIntervalMs || 5500));
+    return () => clearInterval(interval);
+  }, [heroItems.length, slideIntervalMs]);
+
+  const currentSlide = heroItems[slideIdx % Math.max(1, heroItems.length)];
+  if (!currentSlide) return null;
+
+  const handleSlideCta = () => {
+    if (currentSlide.isSponsored && currentSlide.adId && currentSlide.storeId) {
+      onOpenAdTarget({
+        id: currentSlide.adId,
+        storeId: currentSlide.storeId,
+        productId: currentSlide.productId,
+      });
+      return;
+    }
+    if (currentSlide.productId) {
+      onSelectProductById(currentSlide.productId);
+      return;
+    }
+    onBrowseCategory(currentSlide.targetCategory && currentSlide.targetCategory !== 'Todas' ? currentSlide.targetCategory : 'Todas');
+  };
+
+  const extHeroHref = currentSlide.isSponsored ? getExternalAdHref(currentSlide) : '';
+
+  return (
+    <section className="relative rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-900 h-[400px] sm:h-[440px] lg:h-[470px] flex items-end">
+      {currentSlide.mediaType === 'video' && safeUrl(currentSlide.mediaUrl) ? (
+        <video
+          src={safeUrl(currentSlide.mediaUrl)}
+          autoPlay
+          loop
+          muted
+          playsInline
+          className="absolute inset-0 w-full h-full object-cover"
+        />
+      ) : (
+        <img
+          src={safeUrl(currentSlide.mediaUrl)}
+          alt={currentSlide.title}
+          referrerPolicy="no-referrer"
+          className="absolute inset-0 w-full h-full object-cover"
+        />
+      )}
+
+      {/* Measured contrast scrim */}
+      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-black/15" />
+
+      <div className="relative z-10 w-full p-6 sm:p-10 lg:p-12 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+        <div className="max-w-2xl space-y-3">
+          <p className={`text-xs font-medium tracking-wider ${currentSlide.isSponsored ? 'text-amber-300' : 'text-teal-300'}`}>
+            {currentSlide.isSponsored
+              ? `Anuncio patrocinado · ${currentSlide.storeName}`
+              : 'Costa Rica · Compra Segura · Mis Recompensas'}
+          </p>
+          <h1 className="font-display text-2xl sm:text-4xl lg:text-5xl font-bold text-white leading-tight [text-wrap:balance]">
+            {currentSlide.title}
+          </h1>
+          <p className="text-sm sm:text-base text-zinc-200 max-w-xl leading-relaxed">
+            {currentSlide.subtitle}
+          </p>
+          <div className="pt-2 flex flex-wrap items-center gap-3">
+            {extHeroHref ? (
+              <a
+                href={extHeroHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => currentSlide.adId && onTrackAdClick(currentSlide.adId)}
+                className="inline-flex items-center gap-2 px-5 py-3 min-h-[44px] rounded-lg text-sm font-semibold transition-colors bg-amber-400 hover:bg-amber-300 text-zinc-950"
+              >
+                <span>{currentSlide.ctaLabel || 'Contactar ahora'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSlideCta}
+                className={`inline-flex items-center gap-2 px-5 py-3 min-h-[44px] rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
+                  currentSlide.isSponsored
+                    ? 'bg-amber-400 hover:bg-amber-300 text-zinc-950'
+                    : 'bg-teal-600 hover:bg-teal-500 text-white'
+                }`}
+              >
+                <span>{currentSlide.ctaLabel || 'Explorar ahora'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {heroItems.length > 1 && (
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              aria-label="Diapositiva anterior"
+              onClick={() => setSlideIdx((prev) => (prev - 1 + heroItems.length) % heroItems.length)}
+              className="w-10 h-10 rounded-lg bg-black/40 hover:bg-black/70 text-white flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-1.5">
+              {heroItems.map((s, idx) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  aria-label={`Ir a diapositiva ${idx + 1}`}
+                  onClick={() => setSlideIdx(idx)}
+                  className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                    idx === slideIdx % heroItems.length
+                      ? s.isSponsored
+                        ? 'w-6 bg-amber-400'
+                        : 'w-6 bg-teal-400'
+                      : 'w-2 bg-white/40'
+                  }`}
+                />
+              ))}
+            </div>
+            <button
+              type="button"
+              aria-label="Siguiente diapositiva"
+              onClick={() => setSlideIdx((prev) => (prev + 1) % heroItems.length)}
+              className="w-10 h-10 rounded-lg bg-black/40 hover:bg-black/70 text-white flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 export function HomeView() {
   const {
     config,
@@ -58,7 +233,6 @@ export function HomeView() {
     setAdModalOpen,
   } = useStore();
 
-  const [slideIdx, setSlideIdx] = useState(0);
   const [selectedNiche, setSelectedNiche] = useState<string>('Todas');
   const [selectedZone, setSelectedZone] = useState<string>('Todas');
   const [pricePreset, setPricePreset] = useState<PricePreset>('all');
@@ -108,16 +282,6 @@ export function HomeView() {
     () => activeStoreAds.filter((ad) => ad.placement === 'wall' || ad.placement === 'both'),
     [activeStoreAds]
   );
-
-  useEffect(() => {
-    if (heroItems.length <= 1) return;
-    const interval = setInterval(() => {
-      setSlideIdx((prev) => (prev + 1) % heroItems.length);
-    }, Math.max(2500, config.slideIntervalMs || 5500));
-    return () => clearInterval(interval);
-  }, [heroItems.length, config.slideIntervalMs]);
-
-  const currentSlide = heroItems[slideIdx % Math.max(1, heroItems.length)];
 
   const storeById = useMemo(() => {
     const map = new Map<string, (typeof stores)[number]>();
@@ -316,28 +480,18 @@ export function HomeView() {
     setActiveView('store');
   };
 
-  const handleSlideCta = () => {
-    if (!currentSlide) return;
-    if (currentSlide.isSponsored && currentSlide.adId && currentSlide.storeId) {
-      handleOpenAdTarget({
-        id: currentSlide.adId,
-        storeId: currentSlide.storeId,
-        productId: currentSlide.productId,
-      });
+  const handleSelectProductById = (productId: string) => {
+    const found = products.find((p) => p.id === productId);
+    if (found) {
+      setSelectedProduct(found);
       return;
     }
-    if (currentSlide.productId) {
-      const found = products.find((p) => p.id === currentSlide.productId);
-      if (found) {
-        setSelectedProduct(found);
-        return;
-      }
-    }
-    if (currentSlide.targetCategory && currentSlide.targetCategory !== 'Todas') {
-      setSelectedCategory(currentSlide.targetCategory);
-    } else {
-      setSelectedCategory('Todas');
-    }
+    setSelectedCategory('Todas');
+    setActiveView('catalog');
+  };
+
+  const handleBrowseCategory = (category: string) => {
+    setSelectedCategory(category || 'Todas');
     setActiveView('catalog');
   };
 
@@ -743,117 +897,17 @@ export function HomeView() {
         </div>
       )}
 
-      {/* Dynamic Hero Carousel */}
-      {!hasActiveFilters && currentSlide && (
-        <section className="relative rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-900 min-h-[380px] lg:min-h-[470px] flex items-end">
-          {currentSlide.mediaType === 'video' && safeUrl(currentSlide.mediaUrl) ? (
-            <video
-              src={safeUrl(currentSlide.mediaUrl)}
-              autoPlay
-              loop
-              muted
-              playsInline
-              className="absolute inset-0 w-full h-full object-cover"
-            />
-          ) : (
-            <img
-              src={safeUrl(currentSlide.mediaUrl)}
-              alt={currentSlide.title}
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover transition-opacity duration-500"
-            />
-          )}
-
-          {/* Measured contrast scrim */}
-          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-black/15" />
-
-          <div className="relative z-10 w-full p-6 sm:p-10 lg:p-12 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
-            <div className="max-w-2xl space-y-3">
-              <p className={`text-xs font-medium tracking-wider ${currentSlide.isSponsored ? 'text-amber-300' : 'text-teal-300'}`}>
-                {currentSlide.isSponsored
-                  ? `Anuncio patrocinado · ${currentSlide.storeName}`
-                  : 'Costa Rica · Compra Segura · Mis Recompensas'}
-              </p>
-              <h1 className="font-display text-2xl sm:text-4xl lg:text-5xl font-bold text-white leading-tight [text-wrap:balance]">
-                {currentSlide.title}
-              </h1>
-              <p className="text-sm sm:text-base text-zinc-200 max-w-xl leading-relaxed">
-                {currentSlide.subtitle}
-              </p>
-              <div className="pt-2 flex flex-wrap items-center gap-3">
-                {(() => {
-                  const extHeroHref = currentSlide.isSponsored ? getExternalAdHref(currentSlide) : '';
-                  if (extHeroHref) {
-                    return (
-                      <a
-                        href={extHeroHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => currentSlide.adId && trackAdMetric(currentSlide.adId, 'clicksCount')}
-                        className="inline-flex items-center gap-2 px-5 py-3 min-h-[44px] rounded-lg text-sm font-semibold transition-colors bg-amber-400 hover:bg-amber-300 text-zinc-950"
-                      >
-                        <span>{currentSlide.ctaLabel || 'Contactar ahora'}</span>
-                        <ArrowRight className="w-4 h-4" />
-                      </a>
-                    );
-                  }
-                  return (
-                    <button
-                      type="button"
-                      onClick={handleSlideCta}
-                      className={`inline-flex items-center gap-2 px-5 py-3 min-h-[44px] rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
-                        currentSlide.isSponsored
-                          ? 'bg-amber-400 hover:bg-amber-300 text-zinc-950'
-                          : 'bg-teal-600 hover:bg-teal-500 text-white'
-                      }`}
-                    >
-                      <span>{currentSlide.ctaLabel || 'Explorar ahora'}</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  );
-                })()}
-              </div>
-            </div>
-
-            {heroItems.length > 1 && (
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  aria-label="Diapositiva anterior"
-                  onClick={() => setSlideIdx((prev) => (prev - 1 + heroItems.length) % heroItems.length)}
-                  className="w-10 h-10 rounded-lg bg-black/40 hover:bg-black/70 text-white flex items-center justify-center transition-colors cursor-pointer"
-                >
-                  <ChevronLeft className="w-5 h-5" />
-                </button>
-                <div className="flex items-center gap-1.5">
-                  {heroItems.map((s, idx) => (
-                    <button
-                      key={s.id}
-                      type="button"
-                      aria-label={`Ir a diapositiva ${idx + 1}`}
-                      onClick={() => setSlideIdx(idx)}
-                      className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                        idx === slideIdx % heroItems.length
-                          ? s.isSponsored
-                            ? 'w-6 bg-amber-400'
-                            : 'w-6 bg-teal-400'
-                          : 'w-2 bg-white/40'
-                      }`}
-                    />
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  aria-label="Siguiente diapositiva"
-                  onClick={() => setSlideIdx((prev) => (prev + 1) % heroItems.length)}
-                  className="w-10 h-10 rounded-lg bg-black/40 hover:bg-black/70 text-white flex items-center justify-center transition-colors cursor-pointer"
-                >
-                  <ChevronRight className="w-5 h-5" />
-                </button>
-              </div>
-            )}
-          </div>
-        </section>
+      {/* Dynamic Hero Carousel (isolated timer state so cards below never re-render on slide change) */}
+      {!hasActiveFilters && heroItems.length > 0 && (
+        <HeroCarousel
+          heroItems={heroItems}
+          slideIntervalMs={config.slideIntervalMs}
+          getExternalAdHref={getExternalAdHref}
+          onOpenAdTarget={handleOpenAdTarget}
+          onTrackAdClick={(adId) => trackAdMetric(adId, 'clicksCount')}
+          onSelectProductById={handleSelectProductById}
+          onBrowseCategory={handleBrowseCategory}
+        />
       )}
 
       {/* Sponsored Stores Showcase */}
@@ -1027,10 +1081,10 @@ export function HomeView() {
                         src={safeUrl(v.posterUrl)}
                         alt={v.title}
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        className="w-full h-full object-cover"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
-                      <div className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/20 backdrop-blur-sm text-white flex items-center justify-center">
+                      <div className="absolute top-4 right-4 w-10 h-10 rounded-full bg-black/50 text-white flex items-center justify-center">
                         <Play className="w-4 h-4 fill-current" />
                       </div>
                       <div className="absolute bottom-4 left-4 right-4 text-white space-y-1">

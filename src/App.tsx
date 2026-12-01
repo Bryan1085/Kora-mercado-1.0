@@ -41,15 +41,15 @@ function DeepLinkHandler() {
 }
 
 function FloatingChatButton() {
-  const { setAiOpen, notifications } = useStore();
-  const unreadCount = notifications.filter((n) => !n.read).length;
+  const { setAiOpen, notifications, unreadChatCount } = useStore();
+  const unreadCount = notifications.filter((n) => !n.read).length + unreadChatCount;
 
   return (
     <button
       type="button"
-      aria-label="Abrir chat del asistente"
+      aria-label="Abrir chat"
       onClick={() => setAiOpen(true)}
-      className="fixed bottom-20 right-4 md:bottom-6 md:right-6 z-40 w-13 h-13 md:w-14 md:h-14 rounded-full bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white shadow-xl flex items-center justify-center transition-transform hover:scale-105 cursor-pointer group"
+      className="hidden md:flex fixed bottom-6 right-6 z-40 w-14 h-14 rounded-full bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white shadow-xl items-center justify-center transition-transform hover:scale-105 cursor-pointer group"
     >
       <MessageSquare className="w-6 h-6" />
       {unreadCount > 0 && (
@@ -58,7 +58,7 @@ function FloatingChatButton() {
         </span>
       )}
       <span className="absolute right-16 px-3 py-1.5 rounded-xl bg-zinc-900 text-white text-xs font-medium opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap shadow-lg pointer-events-none">
-        Asistente y chat {unreadCount > 0 ? `(${unreadCount} avisos)` : ''}
+        Mensajes y asistente {unreadCount > 0 ? `(${unreadCount})` : ''}
       </span>
     </button>
   );
@@ -153,7 +153,9 @@ function AppShell() {
       <OnboardingModal />
       <OfflineIndicator />
       <MobileBottomNav />
-      {activeView !== 'admin' && activeView !== 'developer' && <FloatingChatButton />}
+      {activeView !== 'admin' && activeView !== 'developer' && activeView !== 'catalog' && activeView !== 'store' && (
+        <FloatingChatButton />
+      )}
       <ToastContainer />
     </div>
   );

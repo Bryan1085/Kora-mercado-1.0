@@ -35,7 +35,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email == 'bryanregistros1@gmail.com' ||
+        ('email' in request.auth.token && request.auth.token.email.lower() == 'bryanregistros1@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -222,7 +222,7 @@ service cloud.firestore {
         && (!('relatedProductIds' in data) || (data.relatedProductIds is list && data.relatedProductIds.size() <= 6 && (data.relatedProductIds.size() == 0 || data.relatedProductIds[0] is string)))
         && isNonEmptyString(data.title, 140)
         && isOptionalString(data, 'caption', 300)
-        && isNonEmptyString(data.videoUrl, 500)
+        && data.videoUrl is string && data.videoUrl.size() <= 500
         && isNonEmptyString(data.posterUrl, 500)
         && data.likesCount is int && data.likesCount >= 0
         && data.sharesCount is int && data.sharesCount >= 0
@@ -431,6 +431,35 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidDirectChat(data) {
+      return data.keys().hasAll(['buyerId', 'buyerName', 'sellerId', 'storeId', 'storeName', 'lastMessageText', 'lastSenderId', 'buyerUnreadCount', 'sellerUnreadCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['buyerId', 'buyerName', 'sellerId', 'storeId', 'storeName', 'productId', 'productName', 'productImage', 'lastMessageText', 'lastSenderId', 'buyerUnreadCount', 'sellerUnreadCount', 'createdAt', 'updatedAt'])
+        && isValidId(data.buyerId)
+        && isNonEmptyString(data.buyerName, 100)
+        && isValidId(data.sellerId)
+        && isValidId(data.storeId)
+        && isNonEmptyString(data.storeName, 100)
+        && isOptionalString(data, 'productId', 128)
+        && isOptionalString(data, 'productName', 160)
+        && isOptionalString(data, 'productImage', 500)
+        && data.lastMessageText is string && data.lastMessageText.size() <= 1000
+        && isValidId(data.lastSenderId)
+        && data.buyerUnreadCount is int && data.buyerUnreadCount >= 0 && data.buyerUnreadCount <= 9999
+        && data.sellerUnreadCount is int && data.sellerUnreadCount >= 0 && data.sellerUnreadCount <= 9999
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDirectChatMessage(data) {
+      return data.keys().hasAll(['senderId', 'senderName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['senderId', 'senderName', 'text', 'createdAt'])
+        && isValidId(data.senderId)
+        && data.senderId == request.auth.uid
+        && isNonEmptyString(data.senderName, 100)
+        && isNonEmptyString(data.text, 1000)
+        && data.createdAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /admins/{adminUid} {
@@ -542,7 +571,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (isAdmin() || (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'slug', 'description', 'accentColor', 'bannerUrl', 'nicheCategory', 'physicalAddress', 'whatsapp', 'contactEmail', 'sinpePhone', 'sinpeName', 'bankAccount', 'codEnabled', 'pickupEnabled', 'deliveryEnabled', 'taxId', 'status', 'updatedAt'])));
-      allow delete: if isValidId(storeId) && isAdmin();
+      allow delete: if isValidId(storeId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /sellers/{sellerId} {
@@ -799,6 +828,45 @@ service cloud.firestore {
         );
       allow delete: if isValidId(adId) && isVerifiedUser()
         && (isAdmin() || (existing().sellerId == request.auth.uid && existing().status in ['pending_approval', 'rejected']));
+    }
+
+    match /chats/{chatId} {
+      allow get: if isValidId(chatId) && isSignedIn() && (existing().buyerId == request.auth.uid || existing().sellerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().buyerId == request.auth.uid || existing().sellerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(chatId) && isVerifiedUser()
+        && isValidDirectChat(incoming())
+        && incoming().buyerId == request.auth.uid
+        && incoming().lastSenderId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(chatId) && isVerifiedUser()
+        && isValidDirectChat(incoming())
+        && incoming().buyerId == existing().buyerId
+        && incoming().sellerId == existing().sellerId
+        && incoming().storeId == existing().storeId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().buyerId == request.auth.uid || existing().sellerId == request.auth.uid || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastSenderId', 'buyerUnreadCount', 'sellerUnreadCount', 'productId', 'productName', 'productImage', 'updatedAt']);
+      allow delete: if isValidId(chatId) && isAdmin();
+
+      match /messages/{messageId} {
+        allow get: if isValidId(chatId) && isValidId(messageId) && isSignedIn()
+          && (get(/databases/$(database)/documents/chats/$(chatId)).data.buyerId == request.auth.uid
+            || get(/databases/$(database)/documents/chats/$(chatId)).data.sellerId == request.auth.uid
+            || isAdmin());
+        allow list: if isSignedIn()
+          && (get(/databases/$(database)/documents/chats/$(chatId)).data.buyerId == request.auth.uid
+            || get(/databases/$(database)/documents/chats/$(chatId)).data.sellerId == request.auth.uid
+            || isAdmin());
+        allow create: if isValidId(chatId) && isValidId(messageId) && isVerifiedUser()
+          && isValidDirectChatMessage(incoming())
+          && (get(/databases/$(database)/documents/chats/$(chatId)).data.buyerId == request.auth.uid
+            || get(/databases/$(database)/documents/chats/$(chatId)).data.sellerId == request.auth.uid
+            || isAdmin())
+          && incoming().createdAt == request.time;
+        allow update, delete: if isValidId(chatId) && isValidId(messageId) && isAdmin();
+      }
     }
   }
 }

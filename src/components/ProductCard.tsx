@@ -9,7 +9,7 @@ interface ProductCardProps {
   layout?: 'grid' | 'feed';
 }
 
-export function ProductCard({ product, layout = 'grid' }: ProductCardProps) {
+export const ProductCard = React.memo(function ProductCard({ product, layout = 'grid' }: ProductCardProps) {
   const {
     stores,
     currency,
@@ -34,8 +34,8 @@ export function ProductCard({ product, layout = 'grid' }: ProductCardProps) {
   const didSwipeRef = useRef(false);
 
   useEffect(() => {
-    setImgIdx(0);
-    setImgError(false);
+    setImgIdx((prev) => (prev === 0 ? prev : 0));
+    setImgError((prev) => (prev ? false : prev));
   }, [product.id]);
 
   const store = stores.find((s) => s.id === product.storeId);
@@ -149,7 +149,7 @@ export function ProductCard({ product, layout = 'grid' }: ProductCardProps) {
   const isFeed = layout === 'feed';
 
   return (
-    <article className="group flex flex-col bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 rounded-xl overflow-hidden transition-transform duration-200 hover:-translate-y-0.5">
+    <article className="group flex flex-col bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 rounded-xl overflow-hidden transition-colors duration-150">
       {/* Social feed header shown at top in publication-by-publication view */}
       {isFeed && (
         <div className="px-4 py-3 flex items-center justify-between gap-3 border-b border-zinc-100 dark:border-zinc-800">
@@ -206,9 +206,10 @@ export function ProductCard({ product, layout = 'grid' }: ProductCardProps) {
             src={currentImage}
             alt={product.name}
             draggable={false}
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
-            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+            className="w-full h-full object-cover"
           />
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-gradient-to-br from-zinc-100 to-zinc-200 dark:from-zinc-800 dark:to-zinc-900">
@@ -226,7 +227,7 @@ export function ProductCard({ product, layout = 'grid' }: ProductCardProps) {
               type="button"
               aria-label="Foto anterior"
               onClick={prevImage}
-              className={`absolute ${isFeed ? 'left-2.5 w-8 h-8' : 'left-1.5 sm:left-2.5 w-7 h-7 sm:w-8 sm:h-8'} top-1/2 -translate-y-1/2 rounded-full bg-black/55 hover:bg-black/80 text-white flex items-center justify-center sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer shadow-md z-10`}
+              className={`absolute ${isFeed ? 'left-2.5 w-8 h-8' : 'left-1.5 sm:left-2.5 w-7 h-7 sm:w-8 sm:h-8'} top-1/2 -translate-y-1/2 rounded-full bg-black/55 hover:bg-black/80 text-white flex items-center justify-center [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 transition-opacity cursor-pointer shadow-md z-10`}
             >
               <ChevronLeft className={isFeed ? 'w-4 h-4' : 'w-3.5 h-3.5 sm:w-4 sm:h-4'} />
             </button>
@@ -234,14 +235,14 @@ export function ProductCard({ product, layout = 'grid' }: ProductCardProps) {
               type="button"
               aria-label="Siguiente foto"
               onClick={nextImage}
-              className={`absolute ${isFeed ? 'right-2.5 w-8 h-8' : 'right-1.5 sm:right-2.5 w-7 h-7 sm:w-8 sm:h-8'} top-1/2 -translate-y-1/2 rounded-full bg-black/55 hover:bg-black/80 text-white flex items-center justify-center sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer shadow-md z-10`}
+              className={`absolute ${isFeed ? 'right-2.5 w-8 h-8' : 'right-1.5 sm:right-2.5 w-7 h-7 sm:w-8 sm:h-8'} top-1/2 -translate-y-1/2 rounded-full bg-black/55 hover:bg-black/80 text-white flex items-center justify-center [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 transition-opacity cursor-pointer shadow-md z-10`}
             >
               <ChevronRight className={isFeed ? 'w-4 h-4' : 'w-3.5 h-3.5 sm:w-4 sm:h-4'} />
             </button>
             <div className={`absolute ${isFeed ? 'top-3 left-3 px-2 text-[11px]' : 'top-2 left-2 sm:top-3 sm:left-3 px-1.5 sm:px-2 text-[10px] sm:text-[11px]'} py-0.5 rounded-md bg-black/60 text-white font-mono-num tabular-nums z-10`}>
               {safeImgIdx + 1}/{images.length}
             </div>
-            <div className={`absolute ${isFeed ? 'bottom-3 gap-1.5 px-2.5 py-1' : 'bottom-2 sm:bottom-3 gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-0.5 sm:py-1'} left-1/2 -translate-x-1/2 flex items-center rounded-full bg-black/45 backdrop-blur-xs z-10`}>
+            <div className={`absolute ${isFeed ? 'bottom-3 gap-1.5 px-2.5 py-1' : 'bottom-2 sm:bottom-3 gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-0.5 sm:py-1'} left-1/2 -translate-x-1/2 flex items-center rounded-full bg-black/55 z-10`}>
               {images.map((_, i) => (
                 <button
                   key={i}
@@ -430,4 +431,4 @@ export function ProductCard({ product, layout = 'grid' }: ProductCardProps) {
       </div>
     </article>
   );
-}
+});

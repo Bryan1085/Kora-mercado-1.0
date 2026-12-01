@@ -26,6 +26,7 @@ export function Navbar() {
     logout,
     myStore,
     setTutorialRole,
+    unreadChatCount,
   } = useStore();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [brandMenuOpen, setBrandMenuOpen] = useState(false);
@@ -199,51 +200,61 @@ export function Navbar() {
           <div className="hidden sm:inline-flex">
             <PWAInstallButton compact />
           </div>
-          {/* Filter button */}
-          <button
-            type="button"
-            aria-label="Filtros de búsqueda"
-            onClick={() => setFilterPanelOpen(!filterPanelOpen)}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              filterPanelOpen
-                ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300'
-                : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Filtros</span>
-          </button>
-
-          {/* AI Assistant button */}
-          <button
-            type="button"
-            aria-label="Asistente IA"
-            onClick={() => setAiOpen(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <MessageSquare className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Asistente</span>
-          </button>
-
-          {/* Cart button (Only for sellers/admins) */}
-          {isSellerOrAdmin && (
+          {/* Filter button — only shown on Tiendas (home) interface */}
+          {activeView === 'home' && (
             <button
               type="button"
-              onClick={() => {
-                if (!user) {
-                  pushToast('info', 'Inicia sesión con Google para usar el carrito y realizar compras.');
-                  signInWithGoogle();
-                  return;
-                }
-                setCartOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label="Filtros de búsqueda"
+              onClick={() => setFilterPanelOpen(!filterPanelOpen)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                filterPanelOpen
+                  ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300'
+                  : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+              }`}
             >
-              <ShoppingBag className="w-3.5 h-3.5" />
-              <span>Carrito</span>
-              <span className="font-mono-num tabular-nums">({user ? totalItems : 0})</span>
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Filtros</span>
             </button>
           )}
+
+          {/* Chat / Assistant button */}
+          <button
+            type="button"
+            aria-label="Chat y asistente"
+            onClick={() => setAiOpen(true)}
+            className="relative inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Chat</span>
+            {unreadChatCount > 0 && (
+              <span className="ml-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-mono-num font-bold flex items-center justify-center">
+                {unreadChatCount}
+              </span>
+            )}
+          </button>
+
+          {/* Icon-only Cart button so Settings icon stays visible on all screens */}
+          <button
+            type="button"
+            aria-label={`Carrito (${user ? totalItems : 0})`}
+            title="Carrito"
+            onClick={() => {
+              if (!user) {
+                pushToast('info', 'Inicia sesión con Google para usar el carrito y realizar compras.');
+                signInWithGoogle();
+                return;
+              }
+              setCartOpen(true);
+            }}
+            className="relative inline-flex items-center justify-center w-9 h-9 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white transition-colors shrink-0 cursor-pointer"
+          >
+            <ShoppingBag className="w-4 h-4" />
+            {totalItems > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-mono-num font-bold flex items-center justify-center shadow-xs">
+                {totalItems}
+              </span>
+            )}
+          </button>
 
           {/* Settings button */}
           <div className="relative">
@@ -262,7 +273,7 @@ export function Navbar() {
 
             {/* Settings Dropdown */}
             {settingsOpen && (
-              <div className="absolute right-0 mt-2 w-64 bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-xl z-50 p-4 space-y-4">
+              <div className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-24px)] bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-xl z-50 p-4 space-y-4">
                 <div className="flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800 pb-2">
                   <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
                     <Settings className="w-3.5 h-3.5 text-teal-600" />
@@ -275,6 +286,41 @@ export function Navbar() {
                   >
                     <X className="w-4 h-4" />
                   </button>
+                </div>
+
+                {/* Active account info */}
+                <div className="p-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex items-center gap-2.5">
+                  {user?.photoURL ? (
+                    <img
+                      src={user.photoURL}
+                      alt={user.displayName || 'Cuenta activa'}
+                      referrerPolicy="no-referrer"
+                      className="w-9 h-9 rounded-full object-cover border border-zinc-200 dark:border-zinc-700 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-9 h-9 rounded-full bg-teal-700 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                      {(user?.displayName || user?.email || 'IN').slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[10px] uppercase tracking-wider font-semibold text-zinc-400">
+                      Cuenta activa
+                    </p>
+                    {user ? (
+                      <>
+                        <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                          {user.displayName || 'Usuario Kora'}
+                        </p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                          {user.email || user.uid}
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                        Invitado (sin sesión)
+                      </p>
+                    )}
+                  </div>
                 </div>
 
                 {/* Currency preference */}

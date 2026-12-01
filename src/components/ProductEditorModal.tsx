@@ -1,0 +1,552 @@
+import React, { useEffect, useState } from 'react';
+import { Image as ImageIcon, Megaphone, Sparkles, Upload, X } from 'lucide-react';
+import { useStore } from '../context/StoreContext';
+import type { Product, ProductCondition, Store } from '../types';
+import { safeUrl } from '../utils/format';
+import { PhotoStudioModal } from './PhotoStudioModal';
+
+interface ProductEditorModalProps {
+  product: Partial<Product> | null;
+  activeStore?: Store | null;
+  onClose: () => void;
+}
+
+export function ProductEditorModal({ product, activeStore, onClose }: ProductEditorModalProps) {
+  const { saveProduct, pushToast, adSettings, createStoreAd } = useStore();
+
+  const [draft, setDraft] = useState<Partial<Product> | null>(product);
+  const [showAdvancedProd, setShowAdvancedProd] = useState(false);
+  const [promoteAsAd, setPromoteAsAd] = useState(false);
+  const [adPlanId, setAdPlanId] = useState<string>(adSettings.plans[0]?.id || '');
+  const [adPaymentMethod, setAdPaymentMethod] = useState<'sinpe' | 'transfer' | 'card'>('sinpe');
+  const [adPaymentReference, setAdPaymentReference] = useState('');
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [studioTargetIdx, setStudioTargetIdx] = useState<number | null>(null);
+  const [aiCopyLoading, setAiCopyLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setDraft(product);
+    setShowAdvancedProd(false);
+    setPromoteAsAd(false);
+    setAdPlanId(adSettings.plans[0]?.id || '');
+    setAdPaymentMethod('sinpe');
+    setAdPaymentReference('');
+  }, [product, adSettings.plans]);
+
+  if (!draft) return null;
+
+  const handleUploadAsset = async (file: File, onDone: (url: string) => void) => {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const res = await fetch('/api/uploads', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filename: file.name,
+            mimeType: file.type,
+            base64Data: String(reader.result),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Error subiendo imagen.');
+        onDone(data.url);
+        pushToast('success', 'Imagen subida.');
+      } catch (err: unknown) {
+        pushToast('error', err instanceof Error ? err.message : 'Error subiendo imagen.');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleAiProductCopy = async () => {
+    if (!draft.name) {
+      pushToast('info', 'Escribe el nombre del producto primero.');
+      return;
+    }
+    setAiCopyLoading(true);
+    try {
+      const res = await fetch('/api/ai/seller-copy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'product_copy',
+          payload: {
+            name: draft.name,
+            category: draft.category,
+            brand: draft.brand,
+            priceCrc: draft.price,
+            notes: draft.shortDescription || draft.description,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error generando descripción.');
+      setDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              name: data.suggestedTitle || prev.name,
+              shortDescription: data.shortDescription || prev.shortDescription,
+              description: data.description || prev.description,
+              category: data.suggestedCategory || prev.category,
+            }
+          : prev
+      );
+      pushToast('success', 'Descripción generada.');
+    } catch (err: unknown) {
+      pushToast('error', err instanceof Error ? err.message : 'Error generando texto.');
+    } finally {
+      setAiCopyLoading(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draft || saving) return;
+    setSaving(true);
+    try {
+      const savedId = await saveProduct(draft);
+      if (promoteAsAd && savedId) {
+        const plan = adSettings.plans.find((p) => p.id === adPlanId) || adSettings.plans[0];
+        if (plan) {
+          await createStoreAd({
+            storeId: activeStore?.id || draft.storeId || 'app-promo',
+            productId: savedId,
+            planId: plan.id,
+            title: draft.name || 'Anuncio',
+            subtitle: draft.description || 'Publicación destacada',
+            ctaLabel: 'Ver artículo',
+            imageUrl: draft.images?.[0] || '',
+            paymentMethod: adPaymentMethod,
+            paymentReference: adPaymentReference,
+          });
+          pushToast('success', '¡Artículo publicado y solicitud de anuncio enviada con éxito!');
+        }
+      }
+      onClose();
+    } catch (err: unknown) {
+      pushToast('error', err instanceof Error ? err.message : 'No se pudo guardar el artículo.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <div
+        onClick={onClose}
+        className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs overflow-y-auto p-4 flex items-start justify-center"
+      >
+        <form
+          onClick={(e) => e.stopPropagation()}
+          onSubmit={handleSubmit}
+          className="w-full max-w-xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 space-y-5 my-6"
+        >
+          <div className="flex items-center justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800 pb-3">
+            <h3 className="font-display text-lg font-bold">
+              {draft.id ? 'Editar artículo' : 'Nuevo artículo'}
+            </h3>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={aiCopyLoading}
+                onClick={handleAiProductCopy}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-teal-700 text-teal-700 dark:text-teal-400 text-xs font-semibold cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{aiCopyLoading ? 'Creando...' : 'Autocompletar IA'}</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Cerrar editor"
+                onClick={onClose}
+                className="p-1.5 rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-4 text-xs">
+            {/* Fotos */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold">Fotos</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStudioTargetIdx(0);
+                      setStudioOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-teal-700 text-teal-700 dark:text-teal-400 font-medium cursor-pointer"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>Estudio</span>
+                  </button>
+                  <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Subir foto</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) {
+                          handleUploadAsset(f, (url) =>
+                            setDraft((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    images: [url, ...(prev.images || [])].slice(0, 8),
+                                  }
+                                : prev
+                            )
+                          );
+                        }
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {(draft.images || []).map((img, i) => (
+                  <div
+                    key={i}
+                    className="relative w-16 h-16 rounded-lg overflow-hidden border border-zinc-200 dark:border-zinc-700"
+                  >
+                    <img src={safeUrl(img)} alt="" className="w-full h-full object-cover" />
+                    <button
+                      type="button"
+                      aria-label="Quitar foto"
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          images: (draft.images || []).filter((_, idx) => idx !== i),
+                        })
+                      }
+                      className="absolute top-0.5 right-0.5 w-5 h-5 rounded bg-black/70 text-white text-[10px] flex items-center justify-center cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold mb-1.5">Tipo de publicación</label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'nuevo', label: 'Artículo nuevo' },
+                    { id: 'usado', label: 'Artículo usado' },
+                    { id: 'servicio', label: 'Servicio' },
+                  ] as Array<{ id: ProductCondition; label: string }>
+                ).map((opt) => {
+                  const active = (draft.condition || 'nuevo') === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setDraft({ ...draft, condition: opt.id })}
+                      className={`py-2.5 px-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'border-teal-700 bg-teal-700 text-white'
+                          : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold mb-1">Nombre del artículo</label>
+              <input
+                type="text"
+                required
+                value={draft.name || ''}
+                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                placeholder={
+                  draft.condition === 'servicio'
+                    ? 'Ej. Mantenimiento de aire acondicionado'
+                    : 'Ej. Perfume Amber Noir 100ml'
+                }
+                className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">Precio (₡)</label>
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  value={draft.price ?? 0}
+                  onChange={(e) => setDraft({ ...draft, price: Number(e.target.value) })}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm font-price"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">
+                  {draft.condition === 'servicio' ? 'Cupos disponibles' : 'Cantidad disponible'}
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  value={draft.stock ?? 0}
+                  onChange={(e) => setDraft({ ...draft, stock: Number(e.target.value) })}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm font-price"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">Categoría</label>
+                <input
+                  type="text"
+                  required
+                  value={draft.category || ''}
+                  onChange={(e) => setDraft({ ...draft, category: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Estado</label>
+                <select
+                  value={draft.status || 'published'}
+                  onChange={(e) =>
+                    setDraft({ ...draft, status: e.target.value as Product['status'] })
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm"
+                >
+                  <option value="published">Publicado</option>
+                  <option value="archived">Pausado</option>
+                  <option value="draft">Borrador</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold mb-1">Descripción</label>
+              <textarea
+                rows={3}
+                value={draft.description || ''}
+                onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                placeholder="Detalles del artículo..."
+                className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowAdvancedProd((v) => !v)}
+              className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+            >
+              {showAdvancedProd
+                ? 'Ocultar opciones extra'
+                : 'Opciones extra (oferta, marca, código)'}
+            </button>
+
+            {showAdvancedProd && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-zinc-100 dark:border-zinc-800">
+                <div>
+                  <label className="block font-semibold mb-1">Precio de oferta (₡)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={draft.salePrice ?? 0}
+                    onChange={(e) => setDraft({ ...draft, salePrice: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-price"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Marca</label>
+                  <input
+                    type="text"
+                    value={draft.brand || ''}
+                    onChange={(e) => setDraft({ ...draft, brand: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Código / SKU</label>
+                  <input
+                    type="text"
+                    value={draft.sku || ''}
+                    onChange={(e) => setDraft({ ...draft, sku: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-mono-num"
+                  />
+                </div>
+                <div className="flex items-center gap-4 pt-5">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.featured)}
+                      onChange={(e) => setDraft({ ...draft, featured: e.target.checked })}
+                    />
+                    <span>Destacado</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.isDailyDeal)}
+                      onChange={(e) => setDraft({ ...draft, isDailyDeal: e.target.checked })}
+                    />
+                    <span>Oferta del día</span>
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {/* PROMOTE AS AD SECTION */}
+            <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800 space-y-3">
+              <label className="flex items-center gap-2.5 cursor-pointer p-3 rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/50 dark:bg-amber-950/20">
+                <input
+                  type="checkbox"
+                  checked={promoteAsAd}
+                  onChange={(e) => {
+                    const val = e.target.checked;
+                    setPromoteAsAd(val);
+                    if (val && !adPlanId && adSettings.plans[0]) {
+                      setAdPlanId(adSettings.plans[0].id);
+                    }
+                  }}
+                  className="w-4 h-4 text-amber-600 rounded"
+                />
+                <div className="flex items-center gap-2">
+                  <Megaphone className="w-4 h-4 text-amber-600" />
+                  <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                    Convertir esta publicación en anuncio publicitario
+                  </span>
+                </div>
+              </label>
+
+              {promoteAsAd && (
+                <div className="space-y-3 p-3.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-white dark:bg-zinc-900">
+                  <div>
+                    <label className="block font-semibold mb-1 text-zinc-700 dark:text-zinc-300">
+                      Selecciona el tipo de anuncio (mayor visibilidad = mayor costo)
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {adSettings.plans.map((plan) => {
+                        const active = adPlanId === plan.id;
+                        return (
+                          <button
+                            key={plan.id}
+                            type="button"
+                            onClick={() => setAdPlanId(plan.id)}
+                            className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                              active
+                                ? 'border-amber-600 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200'
+                                : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                            }`}
+                          >
+                            <div className="font-bold text-xs">{plan.name}</div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 line-clamp-1">
+                              {plan.description}
+                            </div>
+                            <div className="font-price font-bold text-teal-700 dark:text-teal-400 mt-1.5 text-xs">
+                              ₡{plan.priceCrc.toLocaleString()}{' '}
+                              <span className="text-[10px] text-zinc-500 font-normal">
+                                ({plan.durationDays} días)
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                    <div>
+                      <label className="block font-semibold mb-1 text-zinc-700 dark:text-zinc-300">
+                        Método de pago
+                      </label>
+                      <select
+                        value={adPaymentMethod}
+                        onChange={(e) =>
+                          setAdPaymentMethod(e.target.value as 'sinpe' | 'transfer' | 'card')
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs"
+                      >
+                        <option value="sinpe">SINPE Móvil</option>
+                        <option value="transfer">Transferencia Bancaria IBAN</option>
+                        <option value="card">Tarjeta / Créditos</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1 text-zinc-700 dark:text-zinc-300">
+                        {adPaymentMethod === 'sinpe'
+                          ? 'Número de comprobante SINPE'
+                          : 'Referencia de pago'}
+                      </label>
+                      <input
+                        type="text"
+                        value={adPaymentReference}
+                        onChange={(e) => setAdPaymentReference(e.target.value)}
+                        placeholder="Ej. Comprobante #123456"
+                        className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-800/50 p-2 rounded-lg">
+                    Pago a:{' '}
+                    <strong className="text-zinc-800 dark:text-zinc-200">
+                      {adSettings.developerSinpeName}
+                    </strong>{' '}
+                    ({adSettings.developerSinpePhone}). Una vez guardado, tu anuncio pasará a
+                    revisión para aparecer en el encabezado del muro o feed.
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-medium cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+            >
+              {saving
+                ? 'Guardando...'
+                : draft.id
+                ? 'Guardar cambios'
+                : 'Publicar artículo'}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <PhotoStudioModal
+        open={studioOpen}
+        initialImageUrl={draft.images?.[studioTargetIdx ?? 0]}
+        productName={draft.name}
+        onClose={() => setStudioOpen(false)}
+        onExportImage={(url) =>
+          setDraft((prev) =>
+            prev ? { ...prev, images: [url, ...(prev.images || [])].slice(0, 8) } : prev
+          )
+        }
+      />
+    </>
+  );
+}

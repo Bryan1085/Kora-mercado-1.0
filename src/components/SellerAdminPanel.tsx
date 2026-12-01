@@ -3,21 +3,17 @@ import {
   BarChart3,
   CheckCircle2,
   Edit3,
-  Image as ImageIcon,
   Lock,
   Megaphone,
   Package,
   Plus,
   ShoppingCart,
-  Sparkles,
   Store as StoreIcon,
   Trash2,
-  Upload,
   Users,
-  X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import type { OrderStatus, Product, ProductCondition } from '../types';
+import type { OrderStatus, Product } from '../types';
 import {
   formatDateCR,
   formatPrice,
@@ -27,7 +23,7 @@ import {
   safeUrl,
 } from '../utils/format';
 import { SELLER_PRODUCT_TYPES } from '../data/defaults';
-import { PhotoStudioModal } from './PhotoStudioModal';
+import { ProductEditorModal } from './ProductEditorModal';
 import { AdsManagerSection } from './AdsManagerSection';
 
 type SellerTab = 'products' | 'orders' | 'customers' | 'metrics' | 'ads' | 'store';
@@ -38,6 +34,7 @@ export function SellerAdminPanel() {
     isAdmin,
     signInWithGoogle,
     myStore,
+    myStores,
     stores,
     allSellerProducts,
     sellerOrders,
@@ -49,19 +46,10 @@ export function SellerAdminPanel() {
     saveProduct,
     deleteProduct,
     updateOrderStatus,
-    pushToast,
-    adSettings,
-    createStoreAd,
   } = useStore();
 
   const [tab, setTab] = useState<SellerTab>('products');
   const [storeFilterId, setStoreFilterId] = useState<string>('all');
-
-  // Ad Promotion inside product modal state
-  const [promoteAsAd, setPromoteAsAd] = useState(false);
-  const [adPlanId, setAdPlanId] = useState<string>('');
-  const [adPaymentMethod, setAdPaymentMethod] = useState<'sinpe' | 'transfer' | 'card'>('sinpe');
-  const [adPaymentReference, setAdPaymentReference] = useState('');
 
   // Seller Onboarding Form State
   const [storeName, setStoreName] = useState('');
@@ -78,32 +66,30 @@ export function SellerAdminPanel() {
 
   // Product Editor State
   const [editingProd, setEditingProd] = useState<Partial<Product> | null>(null);
-  const [showAdvancedProd, setShowAdvancedProd] = useState(false);
-  const [studioOpen, setStudioOpen] = useState(false);
-  const [studioTargetIdx, setStudioTargetIdx] = useState<number | null>(null);
-  const [aiCopyLoading, setAiCopyLoading] = useState(false);
 
   // Store Settings draft
   const activeStore = myStore || (isAdmin ? stores[0] : null);
   const [storeDraft, setStoreDraft] = useState<Record<string, unknown> | null>(null);
 
+  const myStoreIds = useMemo(() => new Set(myStores.map((s) => s.id)), [myStores]);
+
   const visibleProducts = useMemo(() => {
     const base = isAdmin
       ? allSellerProducts
-      : myStore
-      ? allSellerProducts.filter((p) => p.sellerId === user?.uid || p.storeId === myStore.id)
+      : myStores.length > 0
+      ? allSellerProducts.filter((p) => p.sellerId === user?.uid || myStoreIds.has(p.storeId))
       : [];
     if (isAdmin && storeFilterId !== 'all') {
       return base.filter((p) => p.storeId === storeFilterId);
     }
     return base;
-  }, [isAdmin, allSellerProducts, myStore, user?.uid, storeFilterId]);
+  }, [isAdmin, allSellerProducts, myStores.length, myStoreIds, user?.uid, storeFilterId]);
 
   const visibleOrders = useMemo(() => {
     if (isAdmin) return allOrders;
-    if (!myStore || !user) return [];
-    return sellerOrders.filter((o) => o.sellerId === user.uid || o.storeId === myStore.id);
-  }, [isAdmin, allOrders, sellerOrders, myStore, user]);
+    if (myStores.length === 0 || !user) return [];
+    return sellerOrders.filter((o) => o.sellerId === user.uid || myStoreIds.has(o.storeId));
+  }, [isAdmin, allOrders, sellerOrders, myStores.length, myStoreIds, user]);
 
   // Simple summary numbers (no bloated charts or unnecessary stats)
   const simpleSummary = useMemo(() => {
@@ -157,11 +143,6 @@ export function SellerAdminPanel() {
   }, [visibleOrders]);
 
   const openCreateProductModal = () => {
-    setShowAdvancedProd(false);
-    setPromoteAsAd(false);
-    setAdPlanId(adSettings.plans[0]?.id || '');
-    setAdPaymentMethod('sinpe');
-    setAdPaymentReference('');
     setEditingProd({
       storeId: activeStore?.id,
       sellerId: user?.uid,
@@ -388,68 +369,6 @@ export function SellerAdminPanel() {
     );
   }
 
-  const handleUploadAsset = async (file: File, onDone: (url: string) => void) => {
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const res = await fetch('/api/uploads', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            filename: file.name,
-            mimeType: file.type,
-            base64Data: String(reader.result),
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Error subiendo imagen.');
-        onDone(data.url);
-        pushToast('success', 'Imagen subida.');
-      } catch (err: unknown) {
-        pushToast('error', err instanceof Error ? err.message : 'Error subiendo imagen.');
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleAiProductCopy = async () => {
-    if (!editingProd?.name) {
-      pushToast('info', 'Escribe el nombre del producto primero.');
-      return;
-    }
-    setAiCopyLoading(true);
-    try {
-      const res = await fetch('/api/ai/seller-copy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'product_copy',
-          payload: {
-            name: editingProd.name,
-            category: editingProd.category,
-            brand: editingProd.brand,
-            priceCrc: editingProd.price,
-            notes: editingProd.shortDescription || editingProd.description,
-          },
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Error generando descripción.');
-      setEditingProd((prev) => ({
-        ...prev,
-        name: data.suggestedTitle || prev?.name,
-        shortDescription: data.shortDescription || prev?.shortDescription,
-        description: data.description || prev?.description,
-        category: data.suggestedCategory || prev?.category,
-      }));
-      pushToast('success', 'Descripción generada.');
-    } catch (err: unknown) {
-      pushToast('error', err instanceof Error ? err.message : 'Error generando texto.');
-    } finally {
-      setAiCopyLoading(false);
-    }
-  };
-
   const navButtons: Array<{ id: SellerTab; label: string; icon: React.ReactNode }> = [
     { id: 'products', label: 'Artículos en venta', icon: <Package className="w-4 h-4" /> },
     { id: 'orders', label: 'Ventas y pedidos', icon: <ShoppingCart className="w-4 h-4" /> },
@@ -582,11 +501,7 @@ export function SellerAdminPanel() {
                     <div className="flex items-center gap-2 pt-2 border-t border-zinc-100 dark:border-zinc-800">
                       <button
                         type="button"
-                        onClick={() => {
-                          setShowAdvancedProd(false);
-                          setPromoteAsAd(false);
-                          setEditingProd(p);
-                        }}
+                        onClick={() => setEditingProd(p)}
                         className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium cursor-pointer"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
@@ -926,404 +841,11 @@ export function SellerAdminPanel() {
         </button>
       )}
 
-      {/* SIMPLE PRODUCT EDITOR MODAL */}
-      {editingProd && (
-        <div
-          onClick={() => setEditingProd(null)}
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs overflow-y-auto p-4 flex items-start justify-center"
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const savedId = await saveProduct(editingProd);
-              if (promoteAsAd && savedId) {
-                const plan = adSettings.plans.find((p) => p.id === adPlanId) || adSettings.plans[0];
-                await createStoreAd({
-                  storeId: activeStore?.id || 'app-promo',
-                  productId: savedId,
-                  planId: plan.id,
-                  title: editingProd.name || 'Anuncio',
-                  subtitle: editingProd.description || 'Publicación destacada',
-                  ctaLabel: 'Ver artículo',
-                  imageUrl: editingProd.images?.[0] || '',
-                  paymentMethod: adPaymentMethod,
-                  paymentReference: adPaymentReference,
-                });
-                pushToast('success', '¡Artículo publicado y solicitud de anuncio enviada con éxito!');
-              } else {
-                pushToast('success', '¡Artículo guardado con éxito!');
-              }
-              setEditingProd(null);
-            }}
-            className="w-full max-w-xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 space-y-5 my-6"
-          >
-            <div className="flex items-center justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800 pb-3">
-              <h3 className="font-display text-lg font-bold">
-                {editingProd.id ? 'Editar artículo' : 'Nuevo artículo'}
-              </h3>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={aiCopyLoading}
-                  onClick={handleAiProductCopy}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-teal-700 text-teal-700 dark:text-teal-400 text-xs font-semibold cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>{aiCopyLoading ? 'Creando...' : 'Autocompletar IA'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEditingProd(null)}
-                  className="p-1.5 rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-4 text-xs">
-              {/* Photo */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">Fotos</span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStudioTargetIdx(0);
-                        setStudioOpen(true);
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-teal-700 text-teal-700 dark:text-teal-400 font-medium cursor-pointer"
-                    >
-                      <ImageIcon className="w-3.5 h-3.5" />
-                      <span>Estudio</span>
-                    </button>
-                    <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>Subir foto</span>
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) {
-                            handleUploadAsset(f, (url) =>
-                              setEditingProd((prev) => ({
-                                ...prev,
-                                images: [url, ...(prev?.images || [])].slice(0, 8),
-                              }))
-                            );
-                          }
-                        }}
-                        className="hidden"
-                      />
-                    </label>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {(editingProd.images || []).map((img, i) => (
-                    <div key={i} className="relative w-16 h-16 rounded-lg overflow-hidden border border-zinc-200 dark:border-zinc-700">
-                      <img src={safeUrl(img)} alt="" className="w-full h-full object-cover" />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setEditingProd({
-                            ...editingProd,
-                            images: (editingProd.images || []).filter((_, idx) => idx !== i),
-                          })
-                        }
-                        className="absolute top-0.5 right-0.5 w-5 h-5 rounded bg-black/70 text-white text-[10px] flex items-center justify-center cursor-pointer"
-                      >
-                        ×
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold mb-1.5">Tipo de publicación</label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      { id: 'nuevo', label: 'Artículo nuevo' },
-                      { id: 'usado', label: 'Artículo usado' },
-                      { id: 'servicio', label: 'Servicio' },
-                    ] as Array<{ id: ProductCondition; label: string }>
-                  ).map((opt) => {
-                    const active = (editingProd.condition || 'nuevo') === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setEditingProd({ ...editingProd, condition: opt.id })}
-                        className={`py-2.5 px-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-                          active
-                            ? 'border-teal-700 bg-teal-700 text-white'
-                            : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold mb-1">Nombre del artículo</label>
-                <input
-                  type="text"
-                  required
-                  value={editingProd.name || ''}
-                  onChange={(e) => setEditingProd({ ...editingProd, name: e.target.value })}
-                  placeholder={editingProd.condition === 'servicio' ? 'Ej. Mantenimiento de aire acondicionado' : 'Ej. Perfume Amber Noir 100ml'}
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold mb-1">Precio (₡)</label>
-                  <input
-                    type="number"
-                    required
-                    min={0}
-                    value={editingProd.price ?? 0}
-                    onChange={(e) => setEditingProd({ ...editingProd, price: Number(e.target.value) })}
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm font-price"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">
-                    {editingProd.condition === 'servicio' ? 'Cupos disponibles' : 'Cantidad disponible'}
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={0}
-                    value={editingProd.stock ?? 0}
-                    onChange={(e) => setEditingProd({ ...editingProd, stock: Number(e.target.value) })}
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm font-price"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold mb-1">Categoría</label>
-                  <input
-                    type="text"
-                    required
-                    value={editingProd.category || ''}
-                    onChange={(e) => setEditingProd({ ...editingProd, category: e.target.value })}
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">Estado</label>
-                  <select
-                    value={editingProd.status || 'published'}
-                    onChange={(e) =>
-                      setEditingProd({ ...editingProd, status: e.target.value as Product['status'] })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm"
-                  >
-                    <option value="published">Publicado</option>
-                    <option value="archived">Pausado</option>
-                    <option value="draft">Borrador</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold mb-1">Descripción</label>
-                <textarea
-                  rows={3}
-                  value={editingProd.description || ''}
-                  onChange={(e) => setEditingProd({ ...editingProd, description: e.target.value })}
-                  placeholder="Detalles del artículo..."
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm"
-                />
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowAdvancedProd((v) => !v)}
-                className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-              >
-                {showAdvancedProd ? 'Ocultar opciones extra' : 'Opciones extra (oferta, marca, código)'}
-              </button>
-
-              {showAdvancedProd && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-zinc-100 dark:border-zinc-800">
-                  <div>
-                    <label className="block font-semibold mb-1">Precio de oferta (₡)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={editingProd.salePrice ?? 0}
-                      onChange={(e) => setEditingProd({ ...editingProd, salePrice: Number(e.target.value) })}
-                      className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-price"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold mb-1">Marca</label>
-                    <input
-                      type="text"
-                      value={editingProd.brand || ''}
-                      onChange={(e) => setEditingProd({ ...editingProd, brand: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold mb-1">Código / SKU</label>
-                    <input
-                      type="text"
-                      value={editingProd.sku || ''}
-                      onChange={(e) => setEditingProd({ ...editingProd, sku: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-mono-num"
-                    />
-                  </div>
-                  <div className="flex items-center gap-4 pt-5">
-                    <label className="inline-flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(editingProd.featured)}
-                        onChange={(e) => setEditingProd({ ...editingProd, featured: e.target.checked })}
-                      />
-                      <span>Destacado</span>
-                    </label>
-                    <label className="inline-flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(editingProd.isDailyDeal)}
-                        onChange={(e) => setEditingProd({ ...editingProd, isDailyDeal: e.target.checked })}
-                      />
-                      <span>Oferta del día</span>
-                    </label>
-                  </div>
-                </div>
-              )}
-              {/* PROMOTE AS AD SECTION */}
-              <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800 space-y-3">
-                <label className="flex items-center gap-2.5 cursor-pointer p-3 rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/50 dark:bg-amber-950/20">
-                  <input
-                    type="checkbox"
-                    checked={promoteAsAd}
-                    onChange={(e) => {
-                      const val = e.target.checked;
-                      setPromoteAsAd(val);
-                      if (val && !adPlanId && adSettings.plans[0]) {
-                        setAdPlanId(adSettings.plans[0].id);
-                      }
-                    }}
-                    className="w-4 h-4 text-amber-600 rounded"
-                  />
-                  <div className="flex items-center gap-2">
-                    <Megaphone className="w-4 h-4 text-amber-600" />
-                    <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                      Convertir esta publicación en anuncio publicitario
-                    </span>
-                  </div>
-                </label>
-
-                {promoteAsAd && (
-                  <div className="space-y-3 p-3.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-white dark:bg-zinc-900">
-                    <div>
-                      <label className="block font-semibold mb-1 text-zinc-700 dark:text-zinc-300">
-                        Selecciona el tipo de anuncio (mayor visibilidad = mayor costo)
-                      </label>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        {adSettings.plans.map((plan) => {
-                          const active = adPlanId === plan.id;
-                          return (
-                            <button
-                              key={plan.id}
-                              type="button"
-                              onClick={() => setAdPlanId(plan.id)}
-                              className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
-                                active
-                                  ? 'border-amber-600 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200'
-                                  : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-                              }`}
-                            >
-                              <div className="font-bold text-xs">{plan.name}</div>
-                              <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 line-clamp-1">{plan.description}</div>
-                              <div className="font-price font-bold text-teal-700 dark:text-teal-400 mt-1.5 text-xs">
-                                ₡{plan.priceCrc.toLocaleString()} <span className="text-[10px] text-zinc-500 font-normal">({plan.durationDays} días)</span>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                      <div>
-                        <label className="block font-semibold mb-1 text-zinc-700 dark:text-zinc-300">Método de pago</label>
-                        <select
-                          value={adPaymentMethod}
-                          onChange={(e) => setAdPaymentMethod(e.target.value as any)}
-                          className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs"
-                        >
-                          <option value="sinpe">SINPE Móvil</option>
-                          <option value="transfer">Transferencia Bancaria IBAN</option>
-                          <option value="card">Tarjeta / Créditos</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block font-semibold mb-1 text-zinc-700 dark:text-zinc-300">
-                          {adPaymentMethod === 'sinpe' ? 'Número de comprobante SINPE' : 'Referencia de pago'}
-                        </label>
-                        <input
-                          type="text"
-                          value={adPaymentReference}
-                          onChange={(e) => setAdPaymentReference(e.target.value)}
-                          placeholder="Ej. Comprobante #123456"
-                          className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-800/50 p-2 rounded-lg">
-                      Pago a: <strong className="text-zinc-800 dark:text-zinc-200">{adSettings.developerSinpeName}</strong> ({adSettings.developerSinpePhone}). Una vez guardado, tu anuncio pasará a revisión para aparecer en el encabezado del muro o feed.
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-zinc-200 dark:border-zinc-800">
-              <button
-                type="button"
-                onClick={() => setEditingProd(null)}
-                className="px-4 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-medium cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                className="px-5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer"
-              >
-                Publicar artículo
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      <PhotoStudioModal
-        open={studioOpen}
-        initialImageUrl={editingProd?.images?.[studioTargetIdx ?? 0]}
-        productName={editingProd?.name}
-        onClose={() => setStudioOpen(false)}
-        onExportImage={(url) =>
-          setEditingProd((prev) =>
-            prev ? { ...prev, images: [url, ...(prev.images || [])].slice(0, 8) } : prev
-          )
-        }
+      {/* PRODUCT EDITOR MODAL */}
+      <ProductEditorModal
+        product={editingProd}
+        activeStore={activeStore}
+        onClose={() => setEditingProd(null)}
       />
     </main>
   );

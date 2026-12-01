@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   deleteDoc,
@@ -36,6 +36,7 @@ import {
   type CurrencyCode,
   type DeveloperAdminRecord,
   type DeveloperInvite,
+  type DirectChat,
   type InventoryMovement,
   type LoyaltyTier,
   type NotificationItem,
@@ -156,6 +157,7 @@ interface StoreContextValue {
   stores: Store[];
   sellers: SellerProfile[];
   myStore: Store | null;
+  myStores: Store[];
   mySellerProfile: SellerProfile | null;
   videos: CommercialVideo[];
   cart: CartItem[];
@@ -175,8 +177,9 @@ interface StoreContextValue {
   signInWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
   updateProfilePii: (patch: Partial<Pick<UserPrivateInfo, 'phone' | 'defaultAddress' | 'province' | 'notificationsEnabled'>>) => Promise<void>;
-  createSellerStore: (input: CreateSellerStoreInput) => Promise<boolean>;
+  createSellerStore: (input: CreateSellerStoreInput) => Promise<string | null>;
   saveStoreSettings: (storeId: string, patch: Partial<Store>) => Promise<void>;
+  deleteStore: (storeId: string) => Promise<void>;
 
   // Catalog & Cart
   seedStarterCatalog: () => Promise<void>;
@@ -228,6 +231,17 @@ interface StoreContextValue {
   saveAdSettings: (settings: AdSettings) => Promise<void>;
   trackAdMetric: (adId: string, metric: 'impressionsCount' | 'clicksCount') => Promise<void>;
 
+  // Direct Seller-Buyer Chat
+  directChats: DirectChat[];
+  activeChatId: string | null;
+  setActiveChatId: (id: string | null) => void;
+  chatTab: 'direct' | 'ai';
+  setChatTab: (tab: 'direct' | 'ai') => void;
+  unreadChatCount: number;
+  openChatWithSeller: (product: Product, initialMessage?: string) => Promise<void>;
+  sendDirectChatMessage: (chatId: string, text: string) => Promise<void>;
+  markChatRead: (chatId: string) => Promise<void>;
+
   // Developer Team Management
   developersList: DeveloperAdminRecord[];
   developerInvites: DeveloperInvite[];
@@ -240,6 +254,25 @@ const StoreContext = createContext<StoreContextValue | null>(null);
 const GUEST_CART_KEY = 'kora_guest_cart_v1';
 const THEME_KEY = 'kora_theme_v1';
 const CURRENCY_KEY = 'kora_currency_v1';
+const FALLBACK_EPOCH = new Date('2026-01-01T00:00:00Z');
+const STABLE_CRISTIAN_PERFUMES = CRISTIAN_PERFUMES.map((p) => ({
+  ...p,
+  createdAt: FALLBACK_EPOCH,
+  updatedAt: FALLBACK_EPOCH,
+}));
+const STABLE_COMBINED_PRODUCTS = [...STARTER_PRODUCTS, ...CRISTIAN_PERFUMES].map((p) => ({
+  ...p,
+  createdAt: FALLBACK_EPOCH,
+  updatedAt: FALLBACK_EPOCH,
+}));
+const STABLE_STARTER_STORE = { ...STARTER_STORE, createdAt: FALLBACK_EPOCH, updatedAt: FALLBACK_EPOCH };
+const STABLE_CRISTIAN_STORE = { ...CRISTIAN_STORE, createdAt: FALLBACK_EPOCH, updatedAt: FALLBACK_EPOCH };
+const STABLE_STARTER_VIDEOS = STARTER_VIDEOS.map((v) => ({ ...v, createdAt: FALLBACK_EPOCH }));
+const STABLE_STARTER_ADS = STARTER_STORE_ADS.map((a) => ({
+  ...a,
+  createdAt: FALLBACK_EPOCH,
+  updatedAt: FALLBACK_EPOCH,
+}));
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -264,6 +297,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [chatTab, setChatTab] = useState<'direct' | 'ai'>('direct');
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [buyerChats, setBuyerChats] = useState<DirectChat[]>([]);
+  const [sellerChats, setSellerChats] = useState<DirectChat[]>([]);
   const [adModalOpen, setAdModalOpen] = useState(false);
   const [shareTarget, setShareTarget] = useState<{ type: 'product' | 'store'; product?: Product; store?: Store } | null>(null);
   const [filterPanelOpen, setFilterPanelOpen] = useState(false);
@@ -273,6 +310,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [isDbAdmin, setIsDbAdmin] = useState(false);
   const [developersList, setDevelopersList] = useState<DeveloperAdminRecord[]>([]);
   const [developerInvites, setDeveloperInvites] = useState<DeveloperInvite[]>([]);
+  const autoSeedTriggeredRef = useRef(false);
 
   // Collections state
   const [config, setConfig] = useState<PlatformConfig>(DEFAULT_PLATFORM_CONFIG);
@@ -283,6 +321,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const [activeStores, setActiveStores] = useState<Store[]>([]);
   const [ownStores, setOwnStores] = useState<Store[]>([]);
+  const [firestoreLoadedStores, setFirestoreLoadedStores] = useState(false);
   const [sellers, setSellers] = useState<SellerProfile[]>([]);
   const [activeVideos, setActiveVideos] = useState<CommercialVideo[]>([]);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
@@ -344,22 +383,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const usingStarterFallback = firestoreLoadedProducts && publishedProducts.length === 0;
 
   const products = useMemo(() => {
-    const combined = [...STARTER_PRODUCTS, ...CRISTIAN_PERFUMES];
     if (publishedProducts.length > 0) {
       // Ensure Cristian's 10 perfumes are always included even if publishedProducts only has some
       const existingIds = new Set(publishedProducts.map((p) => p.id));
-      const missingCristian = CRISTIAN_PERFUMES.filter((p) => !existingIds.has(p.id)).map((p) => ({ ...p, createdAt: new Date(), updatedAt: new Date() }));
-      return [...publishedProducts, ...missingCristian];
+      const missingCristian = STABLE_CRISTIAN_PERFUMES.filter((p) => !existingIds.has(p.id));
+      return missingCristian.length > 0 ? [...publishedProducts, ...missingCristian] : publishedProducts;
     }
-    return combined.map((p) => ({ ...p, createdAt: new Date(), updatedAt: new Date() }));
+    return STABLE_COMBINED_PRODUCTS;
   }, [publishedProducts]);
 
   const allSellerProducts = useMemo(() => {
     if (isAdmin && adminProducts.length > 0) return adminProducts;
     if (ownProducts.length > 0) return ownProducts;
-    if (isAdmin) {
-      return [...STARTER_PRODUCTS, ...CRISTIAN_PERFUMES].map((p) => ({ ...p, createdAt: new Date(), updatedAt: new Date() }));
-    }
+    if (isAdmin) return STABLE_COMBINED_PRODUCTS;
     return [];
   }, [isAdmin, adminProducts, ownProducts]);
 
@@ -367,14 +403,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const map = new Map<string, Store>();
     for (const s of activeStores) map.set(s.id, s);
     for (const s of ownStores) map.set(s.id, s);
-    map.set(STARTER_STORE.id, { ...STARTER_STORE, createdAt: new Date(), updatedAt: new Date() });
-    map.set(CRISTIAN_STORE.id, { ...CRISTIAN_STORE, createdAt: new Date(), updatedAt: new Date() });
+    if (!firestoreLoadedStores || usingStarterFallback) {
+      if (!map.has(STABLE_STARTER_STORE.id)) map.set(STABLE_STARTER_STORE.id, STABLE_STARTER_STORE);
+      if (!map.has(STABLE_CRISTIAN_STORE.id)) map.set(STABLE_CRISTIAN_STORE.id, STABLE_CRISTIAN_STORE);
+    }
     return Array.from(map.values());
-  }, [activeStores, ownStores]);
+  }, [activeStores, ownStores, firestoreLoadedStores, usingStarterFallback]);
 
   const videos = useMemo(() => {
     if (activeVideos.length > 0) return activeVideos;
-    return STARTER_VIDEOS.map((v) => ({ ...v, createdAt: new Date() }));
+    return STABLE_STARTER_VIDEOS;
   }, [activeVideos]);
 
   const activeStoreAds = useMemo(() => {
@@ -383,7 +421,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       publicStoreAds.length > 0
         ? publicStoreAds
         : usingStarterFallback
-        ? STARTER_STORE_ADS.map((a) => ({ ...a, createdAt: new Date(), updatedAt: new Date() }))
+        ? STABLE_STARTER_ADS
         : [];
     return source
       .filter((ad) => ad.status === 'active' && (ad.endsAtMs === 0 || ad.endsAtMs > now))
@@ -394,7 +432,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (isAdmin) {
       if (adminStoreAds.length > 0) return adminStoreAds;
       if (usingStarterFallback) {
-        return STARTER_STORE_ADS.map((a) => ({ ...a, createdAt: new Date(), updatedAt: new Date() }));
+        return STABLE_STARTER_ADS;
       }
     }
     return ownStoreAds;
@@ -409,155 +447,281 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return map;
   }, [activeStoreAds]);
 
+  const myStores = useMemo(() => {
+    if (!user) return [];
+    return ownStores;
+  }, [user, ownStores]);
+
   const myStore = useMemo(() => {
     if (!user) return null;
-    const owned = stores.find((s) => s.ownerId === user.uid);
-    if (owned) return owned;
-    if (isAdmin) return stores[0] ?? null;
-    return null;
-  }, [user, stores, isAdmin]);
+    return ownStores[0] ?? null;
+  }, [user, ownStores]);
 
   const mySellerProfile = useMemo(() => {
     if (!user) return null;
     return sellers.find((s) => s.userId === user.uid) ?? null;
   }, [user, sellers]);
 
+  const directChats = useMemo(() => {
+    const map = new Map<string, DirectChat>();
+    for (const c of buyerChats) map.set(c.id, c);
+    for (const c of sellerChats) map.set(c.id, c);
+    const toMs = (val: unknown): number => {
+      if (!val) return 0;
+      if (typeof val === 'object' && val !== null && 'toMillis' in val && typeof (val as { toMillis: () => number }).toMillis === 'function') {
+        return (val as { toMillis: () => number }).toMillis();
+      }
+      if (val instanceof Date) return val.getTime();
+      return 0;
+    };
+    return Array.from(map.values()).sort((a, b) => toMs(b.updatedAt) - toMs(a.updatedAt));
+  }, [buyerChats, sellerChats]);
+
+  const unreadChatCount = useMemo(() => {
+    if (!user) return 0;
+    return directChats.reduce((sum, chat) => {
+      let add = 0;
+      if (chat.buyerId === user.uid) add += chat.buyerUnreadCount || 0;
+      if (chat.sellerId === user.uid && chat.buyerId !== user.uid) add += chat.sellerUnreadCount || 0;
+      return sum + add;
+    }, 0);
+  }, [directChats, user]);
+
   // Seed starter catalog to Firestore (called by Admin automatically on first sign-in or manually)
   const seedStarterCatalog = useCallback(async () => {
-    if (!user) return;
+    if (!user || !isAdmin) return;
     try {
-      const batch = writeBatch(db);
+      const { id: starterStoreId, ...starterStoreData } = STARTER_STORE;
+      const { id: cristianStoreId, ...cristianStoreData } = CRISTIAN_STORE;
 
       const cfgRef = doc(db, 'platformConfig', 'global');
-      batch.set(cfgRef, {
-        ...DEFAULT_PLATFORM_CONFIG,
-        updatedAt: serverTimestamp(),
-      });
-
-      const storeRef = doc(db, 'stores', STARTER_STORE.id);
-      batch.set(storeRef, {
-        ...STARTER_STORE,
-        ownerId: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      const cristianStoreRef = doc(db, 'stores', CRISTIAN_STORE.id);
-      batch.set(cristianStoreRef, {
-        ...CRISTIAN_STORE,
-        ownerId: 'cristian-owner-id',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      const sellerRef = doc(db, 'sellers', user.uid);
-      batch.set(sellerRef, {
-        userId: user.uid,
-        storeId: STARTER_STORE.id,
-        storeName: STARTER_STORE.name,
-        xp: 250,
-        level: 2,
-        levelName: 'Comerciante',
-        productsCount: STARTER_PRODUCTS.length,
-        salesCount: 0,
-        completedOrdersCount: 0,
-        badges: ['Tienda Fundadora', 'Catálogo Inicial'],
-        completedMissions: ['mission-5-products'],
-        unlockedBenefits: ['Catálogo ilimitado', 'Checkout SINPE Móvil y Transferencia', 'Cupones promocionales personalizados'],
-        updatedAt: serverTimestamp(),
-      });
-
+      const adCfgRef = doc(db, 'adSettings', 'global');
+      const starterStoreRef = doc(db, 'stores', starterStoreId);
+      const cristianStoreRef = doc(db, 'stores', cristianStoreId);
+      const userSellerRef = doc(db, 'sellers', user.uid);
       const cristianSellerRef = doc(db, 'sellers', 'cristian-owner-id');
-      batch.set(cristianSellerRef, {
-        userId: 'cristian-owner-id',
-        storeId: CRISTIAN_STORE.id,
-        storeName: CRISTIAN_STORE.name,
-        xp: 500,
-        level: 3,
-        levelName: 'Profesional',
-        productsCount: CRISTIAN_PERFUMES.length,
-        salesCount: 35,
-        completedOrdersCount: 28,
-        badges: ['Maestro Perfumista', 'Top Ventas CR'],
-        completedMissions: ['mission-5-products', 'mission-2-videos', 'mission-1-sale', 'mission-10-orders'],
-        unlockedBenefits: ['Espacio en sección Tiendas Destacadas', 'Asistente IA avanzado'],
-        updatedAt: serverTimestamp(),
-      });
 
-      for (const p of STARTER_PRODUCTS) {
-        batch.set(doc(db, 'products', p.id), {
-          ...p,
-          sellerId: user.uid,
+      // Phase 1: Only create missing config, stores, and seller profiles (preserves immutable createdAt/ownerId)
+      const [cfgSnap, adCfgSnap, starterStoreSnap, cristianStoreSnap, userSellerSnap, cristianSellerSnap] =
+        await Promise.all([
+          getDoc(cfgRef),
+          getDoc(adCfgRef),
+          getDoc(starterStoreRef),
+          getDoc(cristianStoreRef),
+          getDoc(userSellerRef),
+          getDoc(cristianSellerRef),
+        ]);
+
+      const starterOwnerId = starterStoreSnap.exists()
+        ? String(starterStoreSnap.data().ownerId || user.uid)
+        : user.uid;
+
+      const storeBatch = writeBatch(db);
+      let storeOps = 0;
+
+      if (!cfgSnap.exists()) {
+        storeBatch.set(cfgRef, {
+          ...DEFAULT_PLATFORM_CONFIG,
+          updatedAt: serverTimestamp(),
+        });
+        storeOps++;
+      }
+
+      if (!adCfgSnap.exists()) {
+        storeBatch.set(adCfgRef, {
+          ...DEFAULT_AD_SETTINGS,
+          updatedAt: serverTimestamp(),
+        });
+        storeOps++;
+      }
+
+      if (!starterStoreSnap.exists()) {
+        storeBatch.set(starterStoreRef, {
+          ...starterStoreData,
+          ownerId: starterOwnerId,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        storeOps++;
       }
 
-      for (const p of CRISTIAN_PERFUMES) {
-        batch.set(doc(db, 'products', p.id), {
-          ...p,
+      if (!cristianStoreSnap.exists()) {
+        storeBatch.set(cristianStoreRef, {
+          ...cristianStoreData,
+          ownerId: 'cristian-owner-id',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        storeOps++;
+      }
+
+      if (!userSellerSnap.exists()) {
+        storeBatch.set(userSellerRef, {
+          userId: user.uid,
+          storeId: starterStoreId,
+          storeName: STARTER_STORE.name,
+          xp: 250,
+          level: 2,
+          levelName: 'Comerciante',
+          productsCount: STARTER_PRODUCTS.length,
+          salesCount: 0,
+          completedOrdersCount: 0,
+          badges: ['Tienda Fundadora', 'Catálogo Inicial'],
+          completedMissions: ['mission-5-products'],
+          unlockedBenefits: ['Catálogo ilimitado', 'Checkout SINPE Móvil y Transferencia', 'Cupones promocionales personalizados'],
+          updatedAt: serverTimestamp(),
+        });
+        storeOps++;
+      }
+
+      if (!cristianSellerSnap.exists()) {
+        storeBatch.set(cristianSellerRef, {
+          userId: 'cristian-owner-id',
+          storeId: cristianStoreId,
+          storeName: CRISTIAN_STORE.name,
+          xp: 500,
+          level: 3,
+          levelName: 'Profesional',
+          productsCount: CRISTIAN_PERFUMES.length,
+          salesCount: 35,
+          completedOrdersCount: 28,
+          badges: ['Maestro Perfumista', 'Top Ventas CR'],
+          completedMissions: ['mission-5-products', 'mission-2-videos', 'mission-1-sale', 'mission-10-orders'],
+          unlockedBenefits: ['Espacio en sección Tiendas Destacadas', 'Asistente IA avanzado'],
+          updatedAt: serverTimestamp(),
+        });
+        storeOps++;
+      }
+
+      if (storeOps > 0) {
+        await storeBatch.commit();
+      }
+
+      // Phase 2: Only create missing products, videos, coupons, and sponsored ads
+      const starterProductRefs = STARTER_PRODUCTS.map((p) => doc(db, 'products', p.id));
+      const cristianProductRefs = CRISTIAN_PERFUMES.map((p) => doc(db, 'products', p.id));
+      const videoRefs = STARTER_VIDEOS.map((v) => doc(db, 'videos', v.id));
+      const couponWelcomeRef = doc(db, 'coupons', 'BIENVENIDO10');
+      const couponCristianRef = doc(db, 'coupons', 'CRISTIAN20');
+      const adRefs = STARTER_STORE_ADS.map((a) => doc(db, 'storeAds', a.id));
+
+      const [
+        starterProdSnaps,
+        cristianProdSnaps,
+        videoSnaps,
+        couponWelcomeSnap,
+        couponCristianSnap,
+        adSnaps,
+      ] = await Promise.all([
+        Promise.all(starterProductRefs.map((ref) => getDoc(ref))),
+        Promise.all(cristianProductRefs.map((ref) => getDoc(ref))),
+        Promise.all(videoRefs.map((ref) => getDoc(ref))),
+        getDoc(couponWelcomeRef),
+        getDoc(couponCristianRef),
+        Promise.all(adRefs.map((ref) => getDoc(ref))),
+      ]);
+
+      const catalogBatch = writeBatch(db);
+      let catalogOps = 0;
+
+      STARTER_PRODUCTS.forEach((p, idx) => {
+        if (!starterProdSnaps[idx].exists()) {
+          const { id: _id, ...productData } = p;
+          catalogBatch.set(starterProductRefs[idx], {
+            ...productData,
+            sellerId: starterOwnerId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          catalogOps++;
+        }
+      });
+
+      CRISTIAN_PERFUMES.forEach((p, idx) => {
+        if (!cristianProdSnaps[idx].exists()) {
+          const { id: _id, ...productData } = p;
+          catalogBatch.set(cristianProductRefs[idx], {
+            ...productData,
+            sellerId: 'cristian-owner-id',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          catalogOps++;
+        }
+      });
+
+      STARTER_VIDEOS.forEach((v, idx) => {
+        if (!videoSnaps[idx].exists()) {
+          const { id: _id, ...videoData } = v;
+          catalogBatch.set(videoRefs[idx], {
+            ...videoData,
+            sellerId: starterOwnerId,
+            createdAt: serverTimestamp(),
+          });
+          catalogOps++;
+        }
+      });
+
+      if (!couponWelcomeSnap.exists()) {
+        catalogBatch.set(couponWelcomeRef, {
+          code: 'BIENVENIDO10',
+          storeId: starterStoreId,
+          sellerId: starterOwnerId,
+          discountType: 'percent',
+          value: 10,
+          minOrderAmount: 10000,
+          maxUses: 500,
+          usedCount: 0,
+          active: true,
+          createdAt: serverTimestamp(),
+        });
+        catalogOps++;
+      }
+
+      if (!couponCristianSnap.exists()) {
+        catalogBatch.set(couponCristianRef, {
+          code: 'CRISTIAN20',
+          storeId: cristianStoreId,
           sellerId: 'cristian-owner-id',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      for (const v of STARTER_VIDEOS) {
-        batch.set(doc(db, 'videos', v.id), {
-          ...v,
-          sellerId: user.uid,
+          discountType: 'percent',
+          value: 20,
+          minOrderAmount: 25000,
+          maxUses: 200,
+          usedCount: 5,
+          active: true,
           createdAt: serverTimestamp(),
         });
+        catalogOps++;
       }
 
-      batch.set(doc(db, 'coupons', 'BIENVENIDO10'), {
-        code: 'BIENVENIDO10',
-        storeId: STARTER_STORE.id,
-        sellerId: user.uid,
-        discountType: 'percent',
-        value: 10,
-        minOrderAmount: 10000,
-        maxUses: 500,
-        usedCount: 0,
-        active: true,
-        createdAt: serverTimestamp(),
+      STARTER_STORE_ADS.forEach((ad, idx) => {
+        if (!adSnaps[idx].exists()) {
+          const { id: _id, ...adData } = ad;
+          const nowMs = Date.now();
+          catalogBatch.set(adRefs[idx], {
+            ...adData,
+            startsAtMs: nowMs,
+            endsAtMs: nowMs + ad.durationDays * 86400000,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          catalogOps++;
+        }
       });
 
-      batch.set(doc(db, 'coupons', 'CRISTIAN20'), {
-        code: 'CRISTIAN20',
-        storeId: CRISTIAN_STORE.id,
-        sellerId: 'cristian-owner-id',
-        discountType: 'percent',
-        value: 20,
-        minOrderAmount: 25000,
-        maxUses: 200,
-        usedCount: 5,
-        active: true,
-        createdAt: serverTimestamp(),
-      });
-
-      batch.set(doc(db, 'adSettings', 'global'), {
-        ...DEFAULT_AD_SETTINGS,
-        updatedAt: serverTimestamp(),
-      });
-
-      for (const ad of STARTER_STORE_ADS) {
-        const nowMs = Date.now();
-        batch.set(doc(db, 'storeAds', ad.id), {
-          ...ad,
-          startsAtMs: nowMs,
-          endsAtMs: nowMs + ad.durationDays * 86400000,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+      if (catalogOps > 0) {
+        await catalogBatch.commit();
+        pushToast('success', 'Catálogo inicial sincronizado correctamente en Firestore.');
+      } else if (storeOps > 0) {
+        pushToast('success', 'Configuración y tiendas sincronizadas en Firestore.');
+      } else {
+        pushToast('info', 'El catálogo inicial ya está sincronizado en Firestore.');
       }
-
-      await batch.commit();
-      pushToast('success', 'Catálogo completo (incluyendo los 10 perfumes de Cristian) sincronizado en Firestore.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'seedStarterCatalog');
+      console.error('Error sincronizando catálogo inicial:', err);
+      pushToast('error', 'No se pudo sincronizar el catálogo inicial en Firestore.');
     }
-  }, [user, pushToast]);
+  }, [user, isAdmin, pushToast]);
 
   // Auth listener & User bootstrap
   useEffect(() => {
@@ -582,6 +746,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setAllUsers([]);
         setOwnStoreAds([]);
         setAdminStoreAds([]);
+        setOwnStores([]);
+        setOwnProducts([]);
+        setAdminProducts([]);
+        setBuyerChats([]);
+        setSellerChats([]);
+        setActiveChatId(null);
         try {
           const raw = localStorage.getItem(GUEST_CART_KEY);
           setCart(raw ? JSON.parse(raw) : []);
@@ -667,8 +837,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   // Auto-seed starter catalog when Admin signs in for the first time
   useEffect(() => {
     if (!user || !isAdmin || !firestoreLoadedProducts) return;
-    if (publishedProducts.length === 0) {
-      seedStarterCatalog();
+    if (publishedProducts.length === 0 && !autoSeedTriggeredRef.current) {
+      autoSeedTriggeredRef.current = true;
+      void seedStarterCatalog();
     }
   }, [user, isAdmin, firestoreLoadedProducts, publishedProducts.length, seedStarterCatalog]);
 
@@ -704,6 +875,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         query(collection(db, 'stores'), where('status', '==', 'active')),
         (snap) => {
           setActiveStores(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Store, 'id'>) })));
+          setFirestoreLoadedStores(true);
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'stores')
       )
@@ -952,6 +1124,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       )
     );
 
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'chats'), where('buyerId', '==', user.uid)),
+        (snap) => {
+          setBuyerChats(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DirectChat, 'id'>) })));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'chats(buyer)')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'chats'), where('sellerId', '==', user.uid)),
+        (snap) => {
+          setSellerChats(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DirectChat, 'id'>) })));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'chats(seller)')
+      )
+    );
+
     if (isAdmin) {
       unsubs.push(
         onSnapshot(
@@ -1189,7 +1381,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const createSellerStore = useCallback(
-    async (input: CreateSellerStoreInput): Promise<boolean> => {
+    async (input: CreateSellerStoreInput): Promise<string | null> => {
       let activeUser = user;
       if (!activeUser) {
         try {
@@ -1198,13 +1390,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         } catch (err) {
           console.error('Google sign-in cancelled or failed:', err);
           pushToast('info', 'Inicia sesión con Google para guardar tu perfil de vendedor.');
-          return false;
+          return null;
         }
       }
 
-      const storeId = sanitizeId(`store-${activeUser.uid.slice(0, 8)}-${Date.now()}`);
-      const slug = sanitizeId(input.name) || storeId;
       const cleanName = input.name.trim().slice(0, MAX_LENGTHS.storeName);
+      if (cleanName.length < 2) {
+        pushToast('error', 'El nombre de la tienda debe tener al menos 2 caracteres.');
+        return null;
+      }
+
+      const storeId = sanitizeId(`store-${activeUser.uid.slice(0, 8)}-${Date.now()}`);
+      const rawSlug = sanitizeId(cleanName).toLowerCase().replace(/_/g, '-').replace(/^-+|-+$/g, '');
+      const fallbackSlug = storeId.toLowerCase().replace(/_/g, '-');
+      const slug = (rawSlug.length >= 2 ? rawSlug : fallbackSlug).slice(0, 100);
+
       const cleanWhatsapp = (input.whatsapp || input.sinpePhone || '').trim().slice(0, 40);
       const cleanSinpe = (input.sinpePhone || input.whatsapp || '').trim().slice(0, 30);
       const cleanEmail = (input.contactEmail || activeUser.email || '').trim().slice(0, 200);
@@ -1231,7 +1431,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           name: cleanName,
           slug,
           description: (input.description || '').trim().slice(0, MAX_LENGTHS.storeDescription),
-          accentColor: input.accentColor || '#0F766E',
+          accentColor: (input.accentColor || '#0F766E').trim().slice(0, 20) || '#0F766E',
           bannerUrl: '/src/assets/images/hero_modern_commerce_1795846201171.jpg',
           nicheCategory: cleanNiche,
           physicalAddress: cleanAddress,
@@ -1249,32 +1449,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
 
-        await setDoc(doc(db, 'sellers', activeUser.uid), {
-          userId: activeUser.uid,
-          storeId,
-          storeName: cleanName,
-          xp: 50,
-          level: 1,
-          levelName: config.levelsConfig[0]?.name || 'Emprendedor',
-          productsCount: 0,
-          salesCount: 0,
-          completedOrdersCount: 0,
-          badges: ['Nueva Tienda'],
-          completedMissions: [],
-          unlockedBenefits: config.levelsConfig[0]?.benefits || ['Catálogo ilimitado'],
-          updatedAt: serverTimestamp(),
-        });
+        const sellerRef = doc(db, 'sellers', activeUser.uid);
+        const sellerSnap = await getDoc(sellerRef);
+        if (!sellerSnap.exists()) {
+          await setDoc(sellerRef, {
+            userId: activeUser.uid,
+            storeId,
+            storeName: cleanName,
+            xp: 50,
+            level: 1,
+            levelName: config.levelsConfig[0]?.name || 'Emprendedor',
+            productsCount: 0,
+            salesCount: 0,
+            completedOrdersCount: 0,
+            badges: ['Nueva Tienda'],
+            completedMissions: [],
+            unlockedBenefits: config.levelsConfig[0]?.benefits || ['Catálogo ilimitado'],
+            updatedAt: serverTimestamp(),
+          });
+        }
 
         await updateDoc(userRef, {
           accountType: 'seller',
           updatedAt: serverTimestamp(),
         });
 
-        pushToast('success', 'Tu perfil de vendedor y tienda en línea están activos.');
-        return true;
+        pushToast('success', `Tienda "${cleanName}" creada correctamente.`);
+        return storeId;
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `stores/${storeId}`);
-        return false;
+        return null;
       }
     },
     [user, config.levelsConfig, pushToast]
@@ -1284,41 +1488,112 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     async (storeId: string, patch: Partial<Store>) => {
       if (!user) return;
       const sanitizedPatch: Record<string, unknown> = {};
-      const allowedKeys: Array<keyof Store> = [
-        'name',
-        'slug',
-        'description',
-        'accentColor',
-        'bannerUrl',
-        'nicheCategory',
-        'physicalAddress',
-        'whatsapp',
-        'contactEmail',
-        'sinpePhone',
-        'sinpeName',
-        'bankAccount',
-        'codEnabled',
-        'pickupEnabled',
-        'deliveryEnabled',
-        'taxId',
-        'status',
-      ];
-      for (const k of allowedKeys) {
-        if (patch[k] !== undefined) {
-          sanitizedPatch[k] = patch[k];
+
+      if (patch.name !== undefined) {
+        const cleanName = String(patch.name).trim().slice(0, MAX_LENGTHS.storeName);
+        if (cleanName.length < 2) {
+          pushToast('error', 'El nombre de la tienda debe tener al menos 2 caracteres.');
+          return;
+        }
+        sanitizedPatch.name = cleanName;
+        if (patch.slug === undefined) {
+          const derived = sanitizeId(cleanName).toLowerCase().replace(/_/g, '-').replace(/^-+|-+$/g, '');
+          if (derived.length >= 2) {
+            sanitizedPatch.slug = derived.slice(0, 100);
+          }
         }
       }
+      if (patch.slug !== undefined) {
+        const cleanSlug = sanitizeId(String(patch.slug)).toLowerCase().replace(/_/g, '-').replace(/^-+|-+$/g, '');
+        if (cleanSlug.length >= 2) {
+          sanitizedPatch.slug = cleanSlug.slice(0, 100);
+        }
+      }
+      if (patch.description !== undefined) {
+        sanitizedPatch.description = String(patch.description).trim().slice(0, MAX_LENGTHS.storeDescription);
+      }
+      if (patch.accentColor !== undefined) {
+        sanitizedPatch.accentColor = (String(patch.accentColor).trim() || '#0F766E').slice(0, 20);
+      }
+      if (patch.bannerUrl !== undefined) {
+        sanitizedPatch.bannerUrl = String(patch.bannerUrl).trim().slice(0, 500);
+      }
+      if (patch.nicheCategory !== undefined) {
+        sanitizedPatch.nicheCategory = String(patch.nicheCategory).trim().slice(0, 80);
+      }
+      if (patch.physicalAddress !== undefined) {
+        sanitizedPatch.physicalAddress = String(patch.physicalAddress).trim().slice(0, 400);
+      }
+      if (patch.whatsapp !== undefined) {
+        sanitizedPatch.whatsapp = String(patch.whatsapp).trim().slice(0, 40);
+      }
+      if (patch.contactEmail !== undefined) {
+        sanitizedPatch.contactEmail = String(patch.contactEmail).trim().slice(0, 200);
+      }
+      if (patch.sinpePhone !== undefined) {
+        sanitizedPatch.sinpePhone = String(patch.sinpePhone).trim().slice(0, 30);
+      }
+      if (patch.sinpeName !== undefined) {
+        sanitizedPatch.sinpeName = String(patch.sinpeName).trim().slice(0, 100);
+      }
+      if (patch.bankAccount !== undefined) {
+        sanitizedPatch.bankAccount = String(patch.bankAccount).trim().slice(0, 120);
+      }
+      if (patch.taxId !== undefined) {
+        sanitizedPatch.taxId = String(patch.taxId).trim().slice(0, 40);
+      }
+      if (patch.codEnabled !== undefined) {
+        sanitizedPatch.codEnabled = Boolean(patch.codEnabled);
+      }
+      if (patch.pickupEnabled !== undefined) {
+        sanitizedPatch.pickupEnabled = Boolean(patch.pickupEnabled);
+      }
+      if (patch.deliveryEnabled !== undefined) {
+        sanitizedPatch.deliveryEnabled = Boolean(patch.deliveryEnabled);
+      }
+      if (patch.status === 'active' || patch.status === 'paused') {
+        sanitizedPatch.status = patch.status;
+      }
+
       try {
         await updateDoc(doc(db, 'stores', storeId), {
           ...sanitizedPatch,
           updatedAt: serverTimestamp(),
         });
-        pushToast('success', 'Configuración de tienda actualizada.');
+        pushToast('success', 'Tienda actualizada correctamente.');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `stores/${storeId}`);
       }
     },
     [user, pushToast]
+  );
+
+  const deleteStore = useCallback(
+    async (storeId: string) => {
+      if (!user) return;
+      try {
+        const prodQuery = isAdmin
+          ? query(collection(db, 'products'), where('storeId', '==', storeId))
+          : query(collection(db, 'products'), where('storeId', '==', storeId), where('sellerId', '==', user.uid));
+        const prodSnap = await getDocs(prodQuery);
+        if (!prodSnap.empty) {
+          const docs = prodSnap.docs;
+          for (let i = 0; i < docs.length; i += 400) {
+            const batch = writeBatch(db);
+            for (const d of docs.slice(i, i + 400)) {
+              batch.delete(d.ref);
+            }
+            await batch.commit();
+          }
+        }
+        await deleteDoc(doc(db, 'stores', storeId));
+        setSelectedStoreId((prev) => (prev === storeId ? null : prev));
+        pushToast('info', 'Tienda y sus artículos eliminados.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `stores/${storeId}`);
+      }
+    },
+    [user, isAdmin, pushToast]
   );
 
   // Cart Actions
@@ -1843,7 +2118,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const saveProduct = useCallback(
     async (input: Partial<Product> & { id?: string }): Promise<string> => {
       if (!user) throw new Error('Debes iniciar sesión.');
-      const targetStore = myStore || stores[0];
+      const targetStore =
+        (input.storeId ? stores.find((s) => s.id === input.storeId) : null) || myStore || stores[0];
       if (!targetStore) throw new Error('Crea tu tienda primero antes de publicar productos.');
 
       const isNew = !input.id;
@@ -2450,108 +2726,378 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [user, isAdmin, pushToast]
   );
 
-  const value: StoreContextValue = {
-    user,
-    authReady,
-    isAdmin,
-    isPrimaryDeveloper,
-    userProfile,
-    privateInfo,
-    theme,
-    toggleTheme,
-    currency,
-    setCurrency,
-    activeView,
-    setActiveView,
-    selectedStoreId,
-    setSelectedStoreId,
-    selectedCategory,
-    setSelectedCategory,
-    searchQuery,
-    setSearchQuery,
-    selectedProduct,
-    setSelectedProduct,
-    cartOpen,
-    setCartOpen,
-    aiOpen,
-    setAiOpen,
-    adModalOpen,
-    setAdModalOpen,
-    shareTarget,
-    setShareTarget,
-    filterPanelOpen,
-    setFilterPanelOpen,
-    wallLayout,
-    setWallLayout,
-    tutorialRole,
-    setTutorialRole,
-    toasts,
-    pushToast,
-    config,
-    products,
-    allSellerProducts,
-    stores,
-    sellers,
-    myStore,
-    mySellerProfile,
-    videos,
-    cart,
-    wishlistIds,
-    stockAlertProductIds,
-    orders,
-    sellerOrders,
-    allOrders,
-    rewardsLedger,
-    inventoryMovements,
-    coupons,
-    notifications,
-    allUsers,
-    usingStarterFallback,
-    signInWithGoogle,
-    logout,
-    updateProfilePii,
-    createSellerStore,
-    saveStoreSettings,
-    seedStarterCatalog,
-    addToCart,
-    updateCartQty,
-    removeFromCart,
-    clearCart,
-    toggleWishlist,
-    toggleStockAlert,
-    placeOrder,
-    attachPaymentProof,
-    updateOrderStatus,
-    settlePendingRewards,
-    saveProduct,
-    duplicateProduct,
-    deleteProduct,
-    adjustInventory,
-    importProductsFromCsv,
-    saveVideo,
-    interactVideo,
-    submitReview,
-    saveCoupon,
-    toggleCouponActive,
-    savePlatformConfig,
-    markNotificationRead,
-    recordReferralClick,
-    adSettings,
-    activeStoreAds,
-    myStoreAds: ownStoreAds,
-    allStoreAds,
-    boostedStorePriority,
-    createStoreAd,
-    moderateStoreAd,
-    updateStoreAdCreative,
-    deleteStoreAd,
-    saveAdSettings,
-    trackAdMetric,
-    developersList,
-    developerInvites,
-    addDeveloper,
-    removeDeveloper,
-  };
+  const sendDirectChatMessage = useCallback(
+    async (chatId: string, text: string) => {
+      const cleanText = text.trim().slice(0, 1000);
+      if (!cleanText) return;
+
+      let activeUser = user || auth.currentUser;
+      if (!activeUser) {
+        try {
+          const cred = await signInWithPopup(auth, googleProvider);
+          activeUser = cred.user;
+        } catch {
+          pushToast('info', 'Inicia sesión con Google para enviar mensajes.');
+          return;
+        }
+      }
+
+      try {
+        const chatRef = doc(db, 'chats', chatId);
+        let chat = directChats.find((c) => c.id === chatId);
+        if (!chat) {
+          const snap = await getDoc(chatRef);
+          if (snap.exists()) {
+            chat = { id: snap.id, ...(snap.data() as Omit<DirectChat, 'id'>) };
+          }
+        }
+        if (!chat) return;
+
+        const msgId = sanitizeId(`msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+        await setDoc(doc(db, 'chats', chatId, 'messages', msgId), {
+          senderId: activeUser.uid,
+          senderName: (activeUser.displayName || activeUser.email?.split('@')[0] || 'Usuario Kora').slice(0, 100),
+          text: cleanText,
+          createdAt: serverTimestamp(),
+        });
+
+        const isBuyer = chat.buyerId === activeUser.uid;
+        const isSeller = chat.sellerId === activeUser.uid;
+        const isSameUser = chat.buyerId === chat.sellerId;
+
+        const nextBuyerUnread = isSameUser || isBuyer ? 0 : Math.min(9999, (chat.buyerUnreadCount || 0) + 1);
+        const nextSellerUnread = isSameUser || isSeller ? 0 : Math.min(9999, (chat.sellerUnreadCount || 0) + 1);
+
+        await updateDoc(chatRef, {
+          lastMessageText: cleanText,
+          lastSenderId: activeUser.uid,
+          buyerUnreadCount: nextBuyerUnread,
+          sellerUnreadCount: nextSellerUnread,
+          updatedAt: serverTimestamp(),
+        });
+
+        const recipientUid = isBuyer ? chat.sellerId : chat.buyerId;
+        if (recipientUid && recipientUid !== activeUser.uid) {
+          try {
+            await setDoc(doc(db, 'notifications', `chat-${chatId}-${Date.now()}`), {
+              userId: recipientUid,
+              audience: isBuyer ? 'seller' : 'customer',
+              type: 'chat_message',
+              title: `Nuevo mensaje${chat.productName ? `: ${chat.productName}` : ''}`,
+              message: `${(activeUser.displayName || 'Un cliente').slice(0, 40)}: ${cleanText.slice(0, 180)}`,
+              read: false,
+              linkView: 'home',
+              createdAt: serverTimestamp(),
+            });
+          } catch {
+            // Non-blocking notification
+          }
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `chats/${chatId}/messages`);
+      }
+    },
+    [user, directChats, pushToast]
+  );
+
+  const openChatWithSeller = useCallback(
+    async (product: Product, initialMessage?: string) => {
+      let activeUser = user || auth.currentUser;
+      if (!activeUser) {
+        try {
+          const cred = await signInWithPopup(auth, googleProvider);
+          activeUser = cred.user;
+        } catch {
+          pushToast('info', 'Inicia sesión con Google para chatear con el vendedor.');
+          return;
+        }
+      }
+
+      const store = stores.find((s) => s.id === product.storeId);
+      const sellerId = product.sellerId || store?.ownerId || 'kora-starter-seller';
+      const storeName = (store?.name || product.brand || 'Tienda Kora').trim().slice(0, 100);
+      const chatId = sanitizeId(
+        `chat-${activeUser.uid.slice(0, 14)}-${sellerId.slice(0, 14)}-${product.id.slice(0, 20)}`
+      );
+
+      try {
+        const chatRef = doc(db, 'chats', chatId);
+        const snap = await getDoc(chatRef);
+        if (!snap.exists()) {
+          await setDoc(chatRef, {
+            buyerId: activeUser.uid,
+            buyerName: (activeUser.displayName || activeUser.email?.split('@')[0] || 'Comprador').slice(0, 100),
+            sellerId,
+            storeId: product.storeId,
+            storeName,
+            productId: product.id.slice(0, 128),
+            productName: product.name.slice(0, MAX_LENGTHS.productName),
+            productImage: (product.images?.[0] || '').slice(0, 500),
+            lastMessageText: '',
+            lastSenderId: activeUser.uid,
+            buyerUnreadCount: 0,
+            sellerUnreadCount: 0,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        setSelectedProduct(null);
+        setActiveChatId(chatId);
+        setChatTab('direct');
+        setAiOpen(true);
+
+        if (initialMessage && initialMessage.trim()) {
+          await sendDirectChatMessage(chatId, initialMessage.trim());
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `chats/${chatId}`);
+      }
+    },
+    [user, stores, pushToast, sendDirectChatMessage]
+  );
+
+  const markChatRead = useCallback(
+    async (chatId: string) => {
+      if (!user) return;
+      const chat = directChats.find((c) => c.id === chatId);
+      if (!chat) return;
+      const patch: Record<string, unknown> = {};
+      if (chat.buyerId === user.uid && (chat.buyerUnreadCount || 0) > 0) {
+        patch.buyerUnreadCount = 0;
+      }
+      if (chat.sellerId === user.uid && (chat.sellerUnreadCount || 0) > 0) {
+        patch.sellerUnreadCount = 0;
+      }
+      if (Object.keys(patch).length === 0) return;
+      try {
+        await updateDoc(doc(db, 'chats', chatId), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-blocking unread reset
+      }
+    },
+    [user, directChats]
+  );
+
+  const value = useMemo<StoreContextValue>(
+    () => ({
+      user,
+      authReady,
+      isAdmin,
+      isPrimaryDeveloper,
+      userProfile,
+      privateInfo,
+      theme,
+      toggleTheme,
+      currency,
+      setCurrency,
+      activeView,
+      setActiveView,
+      selectedStoreId,
+      setSelectedStoreId,
+      selectedCategory,
+      setSelectedCategory,
+      searchQuery,
+      setSearchQuery,
+      selectedProduct,
+      setSelectedProduct,
+      cartOpen,
+      setCartOpen,
+      aiOpen,
+      setAiOpen,
+      adModalOpen,
+      setAdModalOpen,
+      shareTarget,
+      setShareTarget,
+      filterPanelOpen,
+      setFilterPanelOpen,
+      wallLayout,
+      setWallLayout,
+      tutorialRole,
+      setTutorialRole,
+      toasts,
+      pushToast,
+      config,
+      products,
+      allSellerProducts,
+      stores,
+      sellers,
+      myStore,
+      myStores,
+      mySellerProfile,
+      videos,
+      cart,
+      wishlistIds,
+      stockAlertProductIds,
+      orders,
+      sellerOrders,
+      allOrders,
+      rewardsLedger,
+      inventoryMovements,
+      coupons,
+      notifications,
+      allUsers,
+      usingStarterFallback,
+      signInWithGoogle,
+      logout,
+      updateProfilePii,
+      createSellerStore,
+      saveStoreSettings,
+      deleteStore,
+      seedStarterCatalog,
+      addToCart,
+      updateCartQty,
+      removeFromCart,
+      clearCart,
+      toggleWishlist,
+      toggleStockAlert,
+      placeOrder,
+      attachPaymentProof,
+      updateOrderStatus,
+      settlePendingRewards,
+      saveProduct,
+      duplicateProduct,
+      deleteProduct,
+      adjustInventory,
+      importProductsFromCsv,
+      saveVideo,
+      interactVideo,
+      submitReview,
+      saveCoupon,
+      toggleCouponActive,
+      savePlatformConfig,
+      markNotificationRead,
+      recordReferralClick,
+      adSettings,
+      activeStoreAds,
+      myStoreAds: ownStoreAds,
+      allStoreAds,
+      boostedStorePriority,
+      createStoreAd,
+      moderateStoreAd,
+      updateStoreAdCreative,
+      deleteStoreAd,
+      saveAdSettings,
+      trackAdMetric,
+      developersList,
+      developerInvites,
+      addDeveloper,
+      removeDeveloper,
+      directChats,
+      activeChatId,
+      setActiveChatId,
+      chatTab,
+      setChatTab,
+      unreadChatCount,
+      openChatWithSeller,
+      sendDirectChatMessage,
+      markChatRead,
+    }),
+    [
+      user,
+      authReady,
+      isAdmin,
+      isPrimaryDeveloper,
+      userProfile,
+      privateInfo,
+      theme,
+      toggleTheme,
+      currency,
+      setCurrency,
+      activeView,
+      selectedStoreId,
+      selectedCategory,
+      searchQuery,
+      selectedProduct,
+      cartOpen,
+      aiOpen,
+      adModalOpen,
+      shareTarget,
+      filterPanelOpen,
+      wallLayout,
+      tutorialRole,
+      toasts,
+      pushToast,
+      config,
+      products,
+      allSellerProducts,
+      stores,
+      sellers,
+      myStore,
+      myStores,
+      mySellerProfile,
+      videos,
+      cart,
+      wishlistIds,
+      stockAlertProductIds,
+      orders,
+      sellerOrders,
+      allOrders,
+      rewardsLedger,
+      inventoryMovements,
+      coupons,
+      notifications,
+      allUsers,
+      usingStarterFallback,
+      signInWithGoogle,
+      logout,
+      updateProfilePii,
+      createSellerStore,
+      saveStoreSettings,
+      deleteStore,
+      seedStarterCatalog,
+      addToCart,
+      updateCartQty,
+      removeFromCart,
+      clearCart,
+      toggleWishlist,
+      toggleStockAlert,
+      placeOrder,
+      attachPaymentProof,
+      updateOrderStatus,
+      settlePendingRewards,
+      saveProduct,
+      duplicateProduct,
+      deleteProduct,
+      adjustInventory,
+      importProductsFromCsv,
+      saveVideo,
+      interactVideo,
+      submitReview,
+      saveCoupon,
+      toggleCouponActive,
+      savePlatformConfig,
+      markNotificationRead,
+      recordReferralClick,
+      adSettings,
+      activeStoreAds,
+      ownStoreAds,
+      allStoreAds,
+      boostedStorePriority,
+      createStoreAd,
+      moderateStoreAd,
+      updateStoreAdCreative,
+      deleteStoreAd,
+      saveAdSettings,
+      trackAdMetric,
+      developersList,
+      developerInvites,
+      addDeveloper,
+      removeDeveloper,
+      directChats,
+      activeChatId,
+      setActiveChatId,
+      chatTab,
+      setChatTab,
+      unreadChatCount,
+      openChatWithSeller,
+      sendDirectChatMessage,
+      markChatRead,
+    ]
+  );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }

@@ -1,13 +1,10 @@
 import React, { useState } from 'react';
 import {
-  Code2,
   Download,
   LayoutDashboard,
   MessageSquare,
   Package,
   Share,
-  ShoppingBag,
-  SlidersHorizontal,
   Smartphone,
   Store,
   WifiOff,
@@ -135,22 +132,14 @@ export function OfflineIndicator() {
 export function MobileBottomNav() {
   const {
     user,
-    isAdmin,
-    myStore,
     activeView,
     setActiveView,
     setSelectedStoreId,
-    cart,
-    setCartOpen,
-    filterPanelOpen,
-    setFilterPanelOpen,
     setAiOpen,
+    unreadChatCount,
     signInWithGoogle,
     pushToast,
   } = useStore();
-
-  const isSellerOrAdmin = Boolean(isAdmin || myStore);
-  const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
 
   const navigate = (view: AppView) => {
     setSelectedStoreId(null);
@@ -174,129 +163,57 @@ export function MobileBottomNav() {
           }`}
         >
           <Store className="w-5 h-5" />
-          <span className="truncate max-w-[72px]">Tienda</span>
+          <span className="truncate max-w-[76px]">Tiendas</span>
         </button>
 
-        {isSellerOrAdmin ? (
-          <>
-            <button
-              type="button"
-              onClick={() => navigate('catalog')}
-              className={`flex-1 flex flex-col items-center justify-center gap-1 min-h-[44px] text-[11px] font-medium transition-colors cursor-pointer ${
-                activeView === 'catalog' || activeView === 'store'
-                  ? 'text-teal-700 dark:text-teal-400 font-semibold'
-                  : 'text-zinc-500 dark:text-zinc-400'
-              }`}
-            >
-              <Package className="w-5 h-5" />
-              <span className="truncate max-w-[72px]">Mi tienda</span>
-            </button>
+        <button
+          type="button"
+          onClick={() => navigate('catalog')}
+          className={`flex-1 flex flex-col items-center justify-center gap-1 min-h-[44px] text-[11px] font-medium transition-colors cursor-pointer ${
+            activeView === 'catalog' || activeView === 'store'
+              ? 'text-teal-700 dark:text-teal-400 font-semibold'
+              : 'text-zinc-500 dark:text-zinc-400'
+          }`}
+        >
+          <Package className="w-5 h-5" />
+          <span className="truncate max-w-[76px]">Mi tienda</span>
+        </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (!user) {
-                  pushToast('info', 'Inicia sesión con Google para acceder a tu panel.');
-                  signInWithGoogle();
-                  return;
-                }
-                navigate('admin');
-              }}
-              className={`flex-1 flex flex-col items-center justify-center gap-1 min-h-[44px] text-[11px] font-medium transition-colors cursor-pointer ${
-                activeView === 'admin'
-                  ? 'text-teal-700 dark:text-teal-400 font-semibold'
-                  : 'text-zinc-500 dark:text-zinc-400'
-              }`}
-            >
-              <LayoutDashboard className="w-5 h-5" />
-              <span className="truncate max-w-[72px]">Panel</span>
-            </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (!user) {
+              pushToast('info', 'Inicia sesión con Google para acceder a tu panel.');
+              signInWithGoogle();
+              return;
+            }
+            navigate('admin');
+          }}
+          className={`flex-1 flex flex-col items-center justify-center gap-1 min-h-[44px] text-[11px] font-medium transition-colors cursor-pointer ${
+            activeView === 'admin'
+              ? 'text-teal-700 dark:text-teal-400 font-semibold'
+              : 'text-zinc-500 dark:text-zinc-400'
+          }`}
+        >
+          <LayoutDashboard className="w-5 h-5" />
+          <span className="truncate max-w-[76px]">Panel</span>
+        </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (!user) {
-                  pushToast('info', 'Inicia sesión con Google para usar el carrito.');
-                  signInWithGoogle();
-                  return;
-                }
-                setCartOpen(true);
-              }}
-              className="relative flex-1 flex flex-col items-center justify-center gap-1 min-h-[44px] text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-teal-700 dark:hover:text-teal-400 transition-colors cursor-pointer"
-            >
-              <div className="relative">
-                <ShoppingBag className="w-5 h-5" />
-                {user && totalItems > 0 && (
-                  <span className="absolute -top-1.5 -right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-teal-700 text-white text-[10px] font-mono-num font-bold flex items-center justify-center">
-                    {totalItems}
-                  </span>
-                )}
-              </div>
-              <span className="truncate max-w-[72px]">Carrito</span>
-            </button>
-
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => navigate('developer')}
-                className={`flex-1 flex flex-col items-center justify-center gap-1 min-h-[44px] text-[11px] font-medium transition-colors cursor-pointer ${
-                  activeView === 'developer'
-                    ? 'text-teal-700 dark:text-teal-400 font-semibold'
-                    : 'text-zinc-500 dark:text-zinc-400'
-                }`}
-              >
-                <Code2 className="w-5 h-5" />
-                <span className="truncate max-w-[72px]">Dev</span>
-              </button>
+        <button
+          type="button"
+          onClick={() => setAiOpen(true)}
+          className="relative flex-1 flex flex-col items-center justify-center gap-1 min-h-[44px] text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-teal-700 dark:hover:text-teal-400 transition-colors cursor-pointer"
+        >
+          <div className="relative">
+            <MessageSquare className="w-5 h-5" />
+            {unreadChatCount > 0 && (
+              <span className="absolute -top-1.5 -right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-mono-num font-bold flex items-center justify-center">
+                {unreadChatCount}
+              </span>
             )}
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              onClick={() => {
-                if (activeView !== 'home') {
-                  navigate('home');
-                  setFilterPanelOpen(true);
-                } else {
-                  setFilterPanelOpen(!filterPanelOpen);
-                }
-              }}
-              className={`flex-1 flex flex-col items-center justify-center gap-1 min-h-[44px] text-[11px] font-medium transition-colors cursor-pointer ${
-                filterPanelOpen
-                  ? 'text-teal-700 dark:text-teal-400 font-semibold'
-                  : 'text-zinc-500 dark:text-zinc-400'
-              }`}
-            >
-              <SlidersHorizontal className="w-5 h-5" />
-              <span className="truncate max-w-[72px]">Filtros</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAiOpen(true)}
-              className="flex-1 flex flex-col items-center justify-center gap-1 min-h-[44px] text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-teal-700 dark:hover:text-teal-400 transition-colors cursor-pointer"
-            >
-              <MessageSquare className="w-5 h-5" />
-              <span className="truncate max-w-[72px]">Asistente</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (!user) {
-                  signInWithGoogle();
-                } else {
-                  navigate('admin');
-                }
-              }}
-              className="flex-1 flex flex-col items-center justify-center gap-1 min-h-[44px] text-[11px] font-semibold text-teal-700 dark:text-teal-400 transition-colors cursor-pointer"
-            >
-              <LayoutDashboard className="w-5 h-5" />
-              <span className="truncate max-w-[72px]">Vender</span>
-            </button>
-          </>
-        )}
+          </div>
+          <span className="truncate max-w-[76px]">Chat</span>
+        </button>
       </div>
     </nav>
   );

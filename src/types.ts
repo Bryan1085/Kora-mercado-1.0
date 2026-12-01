@@ -426,6 +426,32 @@ export interface DeveloperInvite {
   createdAt?: unknown;
 }
 
+export interface DirectChat {
+  id: string;
+  buyerId: string;
+  buyerName: string;
+  sellerId: string;
+  storeId: string;
+  storeName: string;
+  productId?: string;
+  productName?: string;
+  productImage?: string;
+  lastMessageText: string;
+  lastSenderId: string;
+  buyerUnreadCount: number;
+  sellerUnreadCount: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DirectChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  createdAt?: unknown;
+}
+
 export const MAX_LENGTHS = {
   id: 128,
   displayName: 100,
