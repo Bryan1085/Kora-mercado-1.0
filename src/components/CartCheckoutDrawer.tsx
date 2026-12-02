@@ -10,7 +10,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import { useRegisterBackHandler, useStore } from '../context/StoreContext';
 import type { Order, PaymentMethod } from '../types';
 import { formatPrice, PAYMENT_METHOD_LABELS, safeUrl } from '../utils/format';
 
@@ -49,6 +49,19 @@ export function CartCheckoutDrawer() {
   const [uploadingProof, setUploadingProof] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [confirmedOrders, setConfirmedOrders] = useState<Order[]>([]);
+
+  useRegisterBackHandler(
+    cartOpen && (step === 'shipping' || step === 'payment' || step === 'receipt'),
+    () => {
+      if (step === 'payment') setStep('shipping');
+      else if (step === 'shipping') setStep('cart');
+      else {
+        setCartOpen(false);
+        setStep('cart');
+      }
+    },
+    'modal'
+  );
 
   const subtotal = useMemo(
     () => cart.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0),

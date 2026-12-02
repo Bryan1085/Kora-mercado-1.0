@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Bell, BookOpen, ChevronDown, Code2, Coins, Megaphone, MessageSquare, Moon, Package, Settings, ShoppingBag, SlidersHorizontal, Store as StoreIcon, Sun, UserCheck, X } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import { Bell, BookOpen, ChevronDown, Code2, Coins, Megaphone, MessageSquare, Moon, Package, Search, Settings, ShoppingBag, SlidersHorizontal, Store as StoreIcon, Sun, UserCheck, X } from 'lucide-react';
+import { useRegisterBackHandler, useStore } from '../context/StoreContext';
 import type { AppView } from '../types';
 import { NOTIFICATION_TONE_OPTIONS } from '../utils/notifications';
 import { PWAInstallButton } from './PWAComponents';
@@ -31,9 +31,15 @@ export function Navbar() {
     notifications,
     notificationPrefs,
     setNotificationModalOpen,
+    searchQuery,
+    setSearchQuery,
   } = useStore();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [brandMenuOpen, setBrandMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+
+  useRegisterBackHandler(brandMenuOpen, () => setBrandMenuOpen(false), 'modal');
+  useRegisterBackHandler(settingsOpen, () => setSettingsOpen(false), 'modal');
 
   const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
   const unreadNotifCount = notifications.filter((n) => !n.read).length;
@@ -43,11 +49,11 @@ export function Navbar() {
 
   const navItems: Array<{ id: AppView; label: string }> = isSellerOrAdmin
     ? [
-        { id: 'home', label: 'Tienda' },
+        { id: 'home', label: 'Mall' },
         { id: 'catalog', label: 'Mi tienda' },
-        { id: 'admin', label: 'Panel' },
+        { id: 'admin', label: 'Mi muro' },
       ]
-    : [{ id: 'home', label: 'Tienda' }];
+    : [{ id: 'home', label: 'Mall' }];
 
   const handleNav = (view: AppView) => {
     if (view === 'admin' && !user) {
@@ -207,21 +213,67 @@ export function Navbar() {
           <div className="hidden sm:inline-flex">
             <PWAInstallButton compact />
           </div>
-          {/* Filter button — only shown on Tiendas (home) interface */}
+          {/* Filter button — only shown on Mall (home) interface */}
           {activeView === 'home' && (
-            <button
-              type="button"
-              aria-label="Filtros de búsqueda"
-              onClick={() => setFilterPanelOpen(!filterPanelOpen)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                filterPanelOpen
-                  ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300'
-                  : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Filtros</span>
-            </button>
+            <>
+              <button
+                type="button"
+                aria-label="Filtros de búsqueda"
+                onClick={() => setFilterPanelOpen(!filterPanelOpen)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  filterPanelOpen
+                    ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300'
+                    : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Filtros</span>
+              </button>
+
+              {!searchOpen && !searchQuery ? (
+                <button
+                  type="button"
+                  aria-label="Buscar en Mall"
+                  onClick={() => setSearchOpen(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Buscar</span>
+                </button>
+              ) : (
+                <div className="relative flex items-center">
+                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    autoFocus
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Buscar..."
+                    aria-label="Buscar en Mall"
+                    className="w-32 sm:w-44 pl-8 pr-7 py-1.5 text-xs rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-teal-600 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-teal-600"
+                  />
+                  {searchQuery ? (
+                    <button
+                      type="button"
+                      aria-label="Limpiar búsqueda"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label="Cerrar búsqueda"
+                      onClick={() => setSearchOpen(false)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
           )}
 
           {/* Chat / Assistant button */}

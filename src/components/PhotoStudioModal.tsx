@@ -1,6 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Sparkles, Upload, X } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import { ClipboardPaste, Sparkles, Upload, X } from 'lucide-react';
+import { useRegisterBackHandler, useStore } from '../context/StoreContext';
+import {
+  extractClipboardImageFiles,
+  readImagesFromSystemClipboard,
+} from '../utils/imageClipboard';
 
 interface PhotoStudioModalProps {
   open: boolean;
@@ -25,6 +29,7 @@ export function PhotoStudioModal({
   onExportImage,
 }: PhotoStudioModalProps) {
   const { pushToast } = useStore();
+  useRegisterBackHandler(open, onClose, 'modal');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [sourceDataUrl, setSourceDataUrl] = useState<string>(initialImageUrl || '');
   const [brightness, setBrightness] = useState(0);
@@ -94,6 +99,30 @@ export function PhotoStudioModal({
     reader.readAsDataURL(file);
   };
 
+  const handleStudioPasteEvent = (e: React.ClipboardEvent) => {
+    const files = extractClipboardImageFiles(e.clipboardData);
+    if (files.length === 0) return;
+    e.preventDefault();
+    const reader = new FileReader();
+    reader.onload = () => {
+      setSourceDataUrl(String(reader.result));
+      pushToast('success', 'Foto pegada en el estudio.');
+    };
+    reader.readAsDataURL(files[0]);
+  };
+
+  const handleStudioPasteButton = async () => {
+    const res = await readImagesFromSystemClipboard();
+    if (res.urls.length > 0) {
+      setSourceDataUrl(res.urls[0]);
+      pushToast('success', 'Foto pegada en el estudio.');
+    } else if (res.needsManualPaste) {
+      pushToast('info', 'Presiona Ctrl+V para pegar la foto directamente en el estudio.');
+    } else if (res.error) {
+      pushToast('info', res.error);
+    }
+  };
+
   const handleAiAnalyze = async () => {
     if (!canvasRef.current) return;
     setAnalyzing(true);
@@ -151,6 +180,7 @@ export function PhotoStudioModal({
   return (
     <div
       onClick={onClose}
+      onPaste={handleStudioPasteEvent}
       className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
     >
       <div
@@ -175,7 +205,7 @@ export function PhotoStudioModal({
               {sourceDataUrl ? (
                 <canvas ref={canvasRef} className="max-w-full max-h-[380px] object-contain" />
               ) : (
-                <p className="text-xs text-zinc-500 p-8">Carga una fotografía desde tu dispositivo para editarla.</p>
+                <p className="text-xs text-zinc-500 p-8">Carga o pega (Ctrl+V) una fotografía para editarla.</p>
               )}
             </div>
 
@@ -187,11 +217,21 @@ export function PhotoStudioModal({
           </div>
 
           <div className="lg:col-span-5 space-y-4 text-xs">
-            <label className="flex items-center justify-center gap-2 p-3 rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 cursor-pointer hover:border-teal-600">
-              <Upload className="w-4 h-4 text-teal-700" />
-              <span className="font-medium">Cargar imagen desde dispositivo</span>
-              <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleFilePick} className="hidden" />
-            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="flex items-center justify-center gap-1.5 p-2.5 rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 cursor-pointer hover:border-teal-600">
+                <Upload className="w-4 h-4 text-teal-700 shrink-0" />
+                <span className="font-medium truncate">Dispositivo</span>
+                <input type="file" accept="image/jpeg,image/png,image/webp,image/*" onChange={handleFilePick} className="hidden" />
+              </label>
+              <button
+                type="button"
+                onClick={() => void handleStudioPasteButton()}
+                className="flex items-center justify-center gap-1.5 p-2.5 rounded-xl border border-teal-700/40 bg-teal-50/60 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300 font-medium cursor-pointer hover:bg-teal-100/60"
+              >
+                <ClipboardPaste className="w-4 h-4 shrink-0" />
+                <span>Pegar foto</span>
+              </button>
+            </div>
 
             <div className="grid grid-cols-2 gap-2">
               <button

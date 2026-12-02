@@ -14,12 +14,14 @@ import {
   Plus,
   ShoppingBag,
   SlidersHorizontal,
+  Sparkles,
   Store,
   Truck,
   X,
 } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import { useRegisterBackHandler, useStore } from '../context/StoreContext';
 import { SELLER_PRODUCT_TYPES } from '../data/defaults';
+import { AiCreatorChat, type StoreCreatorDraft } from './AiCreatorChat';
 
 const ONBOARDING_STORAGE_KEY = 'kora_onboarding_completed_v1';
 const TUTORIAL_SEEN_PREFIX = 'kora_tutorial_seen_v1_';
@@ -125,6 +127,7 @@ export function OnboardingModal() {
 
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<'role' | 'seller_form'>('role');
+  const [sellerSetupMode, setSellerSetupMode] = useState<'ai' | 'form'>('ai');
   const [submitting, setSubmitting] = useState(false);
   const [tutorialIdx, setTutorialIdx] = useState(0);
   const enteredViaSharedLinkRef = useRef<boolean>(
@@ -213,6 +216,23 @@ export function OnboardingModal() {
       setTutorialRole('buyer');
     }
   };
+
+  useRegisterBackHandler(
+    Boolean(tutorialRole) && tutorialIdx > 0,
+    () => setTutorialIdx((i) => Math.max(0, i - 1)),
+    'modal'
+  );
+  useRegisterBackHandler(
+    open && !tutorialRole,
+    () => {
+      if (step === 'seller_form') {
+        setStep('role');
+      } else {
+        dismissAsBuyer();
+      }
+    },
+    'modal'
+  );
 
   const handleSellerSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -461,16 +481,76 @@ export function OnboardingModal() {
           </div>
         )}
 
-        {/* Step 2: Seller Profile Creation */}
-        {step === 'seller_form' && (
+        {/* Step 2: Seller Profile Creation (Conversational AI by default) */}
+        {step === 'seller_form' && sellerSetupMode === 'ai' && (
+          <div className="flex flex-col h-[72vh] max-h-[600px]">
+            <AiCreatorChat
+              flow="store"
+              defaultEmail={user?.email || contactEmail}
+              submitLabel={user ? 'Crear mi tienda ahora' : 'Conectar con Google y crear tienda'}
+              onSwitchToForm={(raw) => {
+                const draft = raw as StoreCreatorDraft;
+                setStoreName(draft.name || '');
+                const knownType = SELLER_PRODUCT_TYPES.find((t) => t === draft.nicheCategory);
+                if (knownType) {
+                  setProductType(knownType);
+                  setCustomProductType('');
+                } else if (draft.nicheCategory) {
+                  setProductType('Otro');
+                  setCustomProductType(draft.nicheCategory);
+                }
+                setWhatsapp(draft.whatsapp || '');
+                setPhysicalAddress(draft.physicalAddress || '');
+                setDeliveryEnabled(draft.deliveryEnabled ?? true);
+                setDescription(draft.description || '');
+                setSellerSetupMode('form');
+              }}
+              onSaveStore={async (draft) => {
+                const ok = await createSellerStore({
+                  name: draft.name.trim(),
+                  description:
+                    draft.description.trim() ||
+                    `Perfil comercial especializado en ${(draft.nicheCategory || 'artículos').toLowerCase()}.`,
+                  nicheCategory: draft.nicheCategory.trim() || 'Otro',
+                  whatsapp: draft.whatsapp.trim(),
+                  sinpePhone: (draft.sinpePhone || draft.whatsapp).trim(),
+                  sinpeName: (draft.sinpeName || draft.name).trim(),
+                  contactEmail: (contactEmail || user?.email || '').trim(),
+                  physicalAddress: draft.physicalAddress.trim(),
+                  deliveryEnabled: draft.deliveryEnabled,
+                  accentColor: draft.accentColor || '#0F766E',
+                });
+                if (ok) {
+                  localStorage.setItem(ONBOARDING_STORAGE_KEY, 'true');
+                  setOpen(false);
+                  setActiveView('admin');
+                  setTutorialIdx(0);
+                  setTutorialRole('seller');
+                }
+              }}
+            />
+          </div>
+        )}
+
+        {step === 'seller_form' && sellerSetupMode === 'form' && (
           <form onSubmit={handleSellerSubmit} className="p-6 space-y-4 text-xs">
-            <div className="space-y-1">
-              <h2 className="font-display text-xl font-bold text-zinc-900 dark:text-white">
-                Crea tu perfil de vendedor
-              </h2>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Estos datos aparecerán en tus publicaciones para que tus compradores te contacten directo.
-              </p>
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h2 className="font-display text-xl font-bold text-zinc-900 dark:text-white">
+                  Crea tu perfil de vendedor
+                </h2>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Estos datos aparecerán en tus publicaciones para que tus compradores te contacten directo.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSellerSetupMode('ai')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-teal-700/30 text-teal-700 dark:text-teal-400 text-xs font-semibold hover:bg-teal-50 dark:hover:bg-teal-950/30 shrink-0 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Asistente IA</span>
+              </button>
             </div>
 
             {/* Product/Service Type */}

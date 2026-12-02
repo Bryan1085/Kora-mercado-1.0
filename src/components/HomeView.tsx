@@ -16,7 +16,7 @@ import {
   Tag,
   X,
 } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import { useRegisterBackHandler, useStore } from '../context/StoreContext';
 import { ProductCard } from './ProductCard';
 import { StatusStoriesBar } from './StatusStoriesBar';
 import { VideoFeedView } from './VideoFeedView';
@@ -255,26 +255,43 @@ export function HomeView() {
     if (tab === 'explore') setWallLayout('grid');
   };
 
+  useRegisterBackHandler(socialTab !== 'feed', () => handleSelectSocialTab('feed'), 'subview');
+
+  const headerAds = useMemo(
+    () => activeStoreAds.filter((ad) => ad.placement === 'hero' || ad.placement === 'both'),
+    [activeStoreAds]
+  );
+
+  const [headerAdIdx, setHeaderAdIdx] = useState(0);
+  useEffect(() => {
+    if (headerAds.length <= 1) {
+      setHeaderAdIdx(0);
+      return;
+    }
+    const timer = setInterval(() => {
+      setHeaderAdIdx((prev) => (prev + 1) % headerAds.length);
+    }, 6000);
+    return () => clearInterval(timer);
+  }, [headerAds.length]);
+
   const heroItems = useMemo(() => {
-    const adSlides = activeStoreAds
-      .filter((ad) => ad.placement === 'hero' || ad.placement === 'both')
-      .map((ad) => ({
-        id: `ad-${ad.id}`,
-        adId: ad.id,
-        storeId: ad.storeId,
-        storeName: ad.storeName,
-        contactWhatsapp: ad.contactWhatsapp,
-        targetUrl: ad.targetUrl,
-        isManagedByApp: ad.isManagedByApp,
-        isSponsored: true,
-        title: ad.title,
-        subtitle: ad.subtitle,
-        ctaLabel: ad.ctaLabel,
-        targetCategory: 'Todas',
-        productId: ad.productId,
-        mediaType: 'image' as const,
-        mediaUrl: ad.imageUrl,
-      }));
+    const adSlides = headerAds.map((ad) => ({
+      id: `ad-${ad.id}`,
+      adId: ad.id,
+      storeId: ad.storeId,
+      storeName: ad.storeName,
+      contactWhatsapp: ad.contactWhatsapp,
+      targetUrl: ad.targetUrl,
+      isManagedByApp: ad.isManagedByApp,
+      isSponsored: true,
+      title: ad.title,
+      subtitle: ad.subtitle,
+      ctaLabel: ad.ctaLabel,
+      targetCategory: 'Todas',
+      productId: ad.productId,
+      mediaType: 'image' as const,
+      mediaUrl: ad.imageUrl,
+    }));
     const baseSlides = config.slides.map((s) => ({
       ...s,
       adId: undefined as string | undefined,
@@ -286,10 +303,20 @@ export function HomeView() {
       isSponsored: false,
     }));
     return [...adSlides, ...baseSlides];
-  }, [activeStoreAds, config.slides]);
+  }, [headerAds, config.slides]);
 
-  const wallAds = useMemo(
+  // Plan 2 ('wall') & Plan 3 ('both'): normal publication every 20 articles
+  const publicationAds = useMemo(
     () => activeStoreAds.filter((ad) => ad.placement === 'wall' || ad.placement === 'both'),
+    [activeStoreAds]
+  );
+
+  // Plan 1 ('banner'), Plan 2 ('wall') & Plan 3 ('both'): small compact banner every 30 articles
+  const smallBannerAds = useMemo(
+    () =>
+      activeStoreAds.filter(
+        (ad) => ad.placement === 'banner' || ad.placement === 'wall' || ad.placement === 'both'
+      ),
     [activeStoreAds]
   );
 
@@ -513,23 +540,26 @@ export function HomeView() {
     setActiveView('catalog');
   };
 
-  const renderSponsoredWallCard = (ad: (typeof wallAds)[number]) => {
+  // Plan 1 / Plan 2 / Plan 3: Small compact banner every 30 articles
+  const renderSmallBannerAd = (ad: (typeof smallBannerAds)[number]) => {
     const extHref = getExternalAdHref(ad);
     return (
-      <div className="my-2 p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-900 via-zinc-900 to-teal-950 text-white flex flex-col sm:flex-row items-center justify-between gap-4 border border-amber-500/30 shadow-lg">
-        <div className="flex items-center gap-4 min-w-0">
+      <div className="my-1 px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-amber-950 via-zinc-900 to-teal-950 text-white flex items-center justify-between gap-3 border border-amber-500/35 shadow-sm">
+        <div className="flex items-center gap-3 min-w-0">
           <img
             src={safeUrl(ad.imageUrl)}
             alt={ad.storeName}
             referrerPolicy="no-referrer"
-            className="w-16 h-16 rounded-xl object-cover border border-white/15 shrink-0"
+            className="w-11 h-11 sm:w-12 sm:h-12 rounded-lg object-cover border border-white/15 shrink-0"
           />
-          <div className="space-y-1 min-w-0">
-            <span className="text-[11px] font-semibold text-amber-300 uppercase tracking-wider">
-              Anuncio Patrocinado · {ad.storeName}
+          <div className="min-w-0 space-y-0.5">
+            <span className="text-[10px] font-semibold text-amber-300 uppercase tracking-wider block truncate">
+              Publicidad · {ad.storeName}
             </span>
-            <h3 className="font-display text-base sm:text-lg font-bold truncate">{ad.title}</h3>
-            <p className="text-xs text-zinc-200 line-clamp-2">{ad.subtitle}</p>
+            <p className="text-xs sm:text-sm font-bold truncate leading-tight">{ad.title}</p>
+            {ad.subtitle && (
+              <p className="text-[11px] text-zinc-300 line-clamp-1">{ad.subtitle}</p>
+            )}
           </div>
         </div>
         {extHref ? (
@@ -538,120 +568,186 @@ export function HomeView() {
             target="_blank"
             rel="noopener noreferrer"
             onClick={() => trackAdMetric(ad.id, 'clicksCount')}
-            className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-semibold transition-colors shrink-0 whitespace-nowrap"
+            className="px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 text-[11px] font-semibold transition-colors shrink-0 whitespace-nowrap"
           >
-            {ad.ctaLabel || 'Contactar ahora'}
+            {ad.ctaLabel || 'Ver'}
           </a>
         ) : (
           <button
             type="button"
             onClick={() => handleOpenAdTarget(ad)}
-            className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-semibold transition-colors shrink-0 whitespace-nowrap cursor-pointer"
+            className="px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 text-[11px] font-semibold transition-colors shrink-0 whitespace-nowrap cursor-pointer"
           >
-            {ad.ctaLabel || 'Visitar tienda'}
+            {ad.ctaLabel || 'Visitar'}
           </button>
         )}
       </div>
     );
   };
 
+  // Plan 2 / Plan 3: Normal publication card of the article or store every 20 articles
+  const renderNormalSponsoredPublication = (
+    ad: (typeof publicationAds)[number],
+    layout: 'grid' | 'feed'
+  ) => {
+    const linkedProduct = ad.productId ? products.find((p) => p.id === ad.productId) : undefined;
+    if (linkedProduct) {
+      return (
+        <ProductCard
+          product={linkedProduct}
+          layout={layout}
+          sponsoredLabel="Publicación patrocinada"
+          onSponsoredClick={() => trackAdMetric(ad.id, 'clicksCount')}
+        />
+      );
+    }
+
+    const extHref = getExternalAdHref(ad);
+    const isFeed = layout === 'feed';
+
+    return (
+      <article className="flex flex-col bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 rounded-2xl overflow-hidden transition-colors">
+        {isFeed && (
+          <div className="px-4 py-3 flex items-center justify-between gap-3 border-b border-zinc-100 dark:border-zinc-800">
+            <div className="flex items-center gap-3 min-w-0">
+              {ad.storeLogoUrl ? (
+                <img
+                  src={safeUrl(ad.storeLogoUrl)}
+                  alt={ad.storeName}
+                  referrerPolicy="no-referrer"
+                  className="w-9 h-9 rounded-full object-cover border border-zinc-200 dark:border-zinc-700 shrink-0"
+                />
+              ) : (
+                <div className="w-9 h-9 rounded-full bg-amber-500/15 flex items-center justify-center text-xs font-bold text-amber-700 dark:text-amber-400 shrink-0">
+                  {ad.storeName.slice(0, 1).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                  {ad.storeName}
+                </p>
+                <p className="text-xs text-amber-700 dark:text-amber-400 font-medium truncate">
+                  Publicación patrocinada · Tienda destacada
+                </p>
+              </div>
+            </div>
+            {extHref ? (
+              <a
+                href={extHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => trackAdMetric(ad.id, 'clicksCount')}
+                className="px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-semibold text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40 whitespace-nowrap shrink-0 inline-flex items-center"
+              >
+                {ad.ctaLabel || 'Contactar'}
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => handleOpenAdTarget(ad)}
+                className="px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-semibold text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {ad.ctaLabel || 'Visitar tienda'}
+              </button>
+            )}
+          </div>
+        )}
+
+        <div
+          onClick={() => {
+            if (extHref) {
+              trackAdMetric(ad.id, 'clicksCount');
+              window.open(extHref, '_blank', 'noopener,noreferrer');
+            } else {
+              handleOpenAdTarget(ad);
+            }
+          }}
+          className={`relative ${isFeed ? 'aspect-[4/5] sm:aspect-[4/3]' : 'aspect-[4/3]'} bg-zinc-100 dark:bg-zinc-900 overflow-hidden cursor-pointer`}
+        >
+          <img
+            src={safeUrl(ad.imageUrl)}
+            alt={ad.title}
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover"
+          />
+          {!isFeed && (
+            <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-zinc-900/80 text-amber-300 text-[10px] font-semibold">
+              Patrocinado
+            </span>
+          )}
+        </div>
+
+        <div className={`${isFeed ? 'p-4' : 'p-3 sm:p-4'} flex-1 flex flex-col justify-between gap-3`}>
+          <div className="space-y-1">
+            {!isFeed && (
+              <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400 truncate">
+                {ad.storeName} · Publicación patrocinada
+              </p>
+            )}
+            <h3 className={`${isFeed ? 'text-base' : 'text-xs sm:text-sm'} font-bold text-zinc-900 dark:text-zinc-100 line-clamp-2`}>
+              {ad.title}
+            </h3>
+            {ad.subtitle && (
+              <p className="text-xs text-zinc-600 dark:text-zinc-400 line-clamp-2 leading-relaxed">
+                {ad.subtitle}
+              </p>
+            )}
+          </div>
+
+          {extHref ? (
+            <a
+              href={extHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => trackAdMetric(ad.id, 'clicksCount')}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[40px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold transition-colors"
+            >
+              <span>{ad.ctaLabel || 'Contactar ahora'}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() => handleOpenAdTarget(ad)}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[40px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <span>{ad.ctaLabel || 'Visitar tienda'}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </article>
+    );
+  };
+
+  const activeHeaderAd = headerAds.length > 0 ? headerAds[headerAdIdx % headerAds.length] : null;
   const effectiveResultLayout: 'grid' | 'feed' = socialTab === 'explore' ? 'grid' : 'feed';
 
   return (
     <main className="max-w-[1380px] mx-auto px-4 sm:px-6 py-4 sm:py-6 space-y-6">
-      {/* 1. WhatsApp-style Statuses Strip ("Estados") */}
+      {/* 1. WhatsApp-style Statuses Strip ("Estados") - First and Topmost */}
       <StatusStoriesBar />
 
-      {/* 2. Social Search, Tabs (Publicaciones · Reels · Explorar) & Collapsible Filters */}
-      <section className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 space-y-3.5">
-        <div className="flex flex-col md:flex-row items-stretch md:items-center gap-3">
-          {/* Article / Store Search Input */}
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar publicaciones, artículos o tiendas..."
-              aria-label="Buscar publicaciones, artículos o tiendas"
-              className="w-full pl-10 pr-9 py-2.5 min-h-[44px] rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-700"
-            />
-            {searchQuery && (
+
+
+      {/* 3. Collapsible Filter Panel */}
+      {(hasActiveFilters || filterPanelOpen) && (
+        <section className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 space-y-3.5">
+          {hasActiveFilters && (
+            <div className="flex items-center justify-end gap-3">
               <button
                 type="button"
-                aria-label="Limpiar búsqueda"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                onClick={resetFilters}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
+                <span>Limpiar filtros</span>
               </button>
-            )}
-          </div>
-
-          {/* Instagram-style Mode Switcher: Publicaciones | Reels | Explorar */}
-          <div
-            role="tablist"
-            aria-label="Secciones de tiendas"
-            className="grid grid-cols-3 sm:inline-flex items-center p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 shrink-0"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={socialTab === 'feed'}
-              onClick={() => handleSelectSocialTab('feed')}
-              className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                socialTab === 'feed'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-xs'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
-              }`}
-            >
-              <Rows3 className="w-3.5 h-3.5" />
-              <span>Publicaciones</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={socialTab === 'reels'}
-              onClick={() => handleSelectSocialTab('reels')}
-              className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                socialTab === 'reels'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-xs'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
-              }`}
-            >
-              <Film className="w-3.5 h-3.5" />
-              <span>Reels</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={socialTab === 'explore'}
-              onClick={() => handleSelectSocialTab('explore')}
-              className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                socialTab === 'explore'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-xs'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
-              }`}
-            >
-              <Compass className="w-3.5 h-3.5" />
-              <span>Explorar</span>
-            </button>
-          </div>
-
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-              <span>Limpiar filtros</span>
-            </button>
+            </div>
           )}
-        </div>
 
-        {/* Collapsible Filter Panel toggled by Navbar "Filtros" button */}
-        {filterPanelOpen && (
+          {/* Collapsible Filter Panel toggled by Navbar "Filtros" button */}
+          {filterPanelOpen && (
           <div className="pt-3.5 border-t border-zinc-200 dark:border-zinc-800 space-y-4">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200 flex items-center gap-2">
@@ -828,7 +924,8 @@ export function HomeView() {
             </div>
           </div>
         )}
-      </section>
+        </section>
+      )}
 
       {/* 3. Filtered Results when searching or applying filters */}
       {hasActiveFilters && (
@@ -890,14 +987,21 @@ export function HomeView() {
               }
             >
               {filteredWallProducts.map((p, idx) => {
-                const isBannerSlot = (idx + 1) % 20 === 0;
-                const slotNum = Math.floor(idx / 20);
-                const sponsoredAd = wallAds.length > 0 ? wallAds[slotNum % wallAds.length] : null;
+                const count = idx + 1;
+                const isPubSlot = count % 20 === 0 && publicationAds.length > 0;
+                const isBannerSlot = count % 30 === 0 && smallBannerAds.length > 0;
+                const pubAd = isPubSlot
+                  ? publicationAds[Math.floor(idx / 20) % publicationAds.length]
+                  : null;
+                const bannerAd = isBannerSlot
+                  ? smallBannerAds[Math.floor(idx / 30) % smallBannerAds.length]
+                  : null;
                 return (
                   <React.Fragment key={p.id}>
                     <ProductCard product={p} layout={effectiveResultLayout} />
-                    {isBannerSlot && sponsoredAd && (
-                      <div className="col-span-full">{renderSponsoredWallCard(sponsoredAd)}</div>
+                    {pubAd && renderNormalSponsoredPublication(pubAd, effectiveResultLayout)}
+                    {bannerAd && (
+                      <div className="col-span-full">{renderSmallBannerAd(bannerAd)}</div>
                     )}
                   </React.Fragment>
                 );
@@ -912,93 +1016,113 @@ export function HomeView() {
 
       {/* 4B. PUBLICACIONES TAB (Default Instagram-style social feed) */}
       {!hasActiveFilters && socialTab === 'feed' && (
-        <div className="max-w-2xl mx-auto lg:max-w-none lg:grid lg:grid-cols-12 lg:gap-8 items-start">
-          {/* Primary Social Publications Stream */}
-          <div className="lg:col-span-7 space-y-6">
-            {feedProducts.length === 0 ? (
-              <div className="p-10 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 text-center space-y-3">
-                <StoreIcon className="w-10 h-10 mx-auto text-teal-600" />
-                <h2 className="font-display text-lg font-bold text-zinc-900 dark:text-zinc-100">
-                  Aún no hay publicaciones activas en Kora Mercado
-                </h2>
-                <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-md mx-auto">
-                  Las tiendas y productos publicados por vendedores reales aparecerán aquí automáticamente.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedStoreId(null);
-                    setActiveView('catalog');
-                  }}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[42px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer"
-                >
-                  <StoreIcon className="w-4 h-4" />
-                  <span>Ir a Mi tienda para publicar</span>
-                </button>
-              </div>
-            ) : (
-              feedProducts.map((product, idx) => {
-                const showReelsHighlight = idx === 1 && videos.length > 0;
-                const isSponsoredSlot = (idx + 1) % 5 === 0 && wallAds.length > 0;
-                const sponsoredAd = isSponsoredSlot
-                  ? wallAds[Math.floor(idx / 5) % wallAds.length]
-                  : null;
+        <div className="space-y-6">
+          {/* Plan 3 Hero Carousel visible at top of feed when Plan 3 carousel ads exist */}
+          {heroItems.length > 0 && (
+            <HeroCarousel
+              heroItems={heroItems}
+              slideIntervalMs={config.slideIntervalMs}
+              getExternalAdHref={getExternalAdHref}
+              onOpenAdTarget={handleOpenAdTarget}
+              onTrackAdClick={(adId) => trackAdMetric(adId, 'clicksCount')}
+              onSelectProductById={handleSelectProductById}
+              onBrowseCategory={handleBrowseCategory}
+            />
+          )}
 
-                return (
-                  <React.Fragment key={product.id}>
-                    <ProductCard product={product} layout="feed" />
+          <div className="max-w-2xl mx-auto lg:max-w-none lg:grid lg:grid-cols-12 lg:gap-8 items-start">
+            {/* Primary Social Publications Stream */}
+            <div className="lg:col-span-7 space-y-6">
+              {feedProducts.length === 0 ? (
+                <div className="p-10 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 text-center space-y-3">
+                  <StoreIcon className="w-10 h-10 mx-auto text-teal-600" />
+                  <h2 className="font-display text-lg font-bold text-zinc-900 dark:text-zinc-100">
+                    Aún no hay publicaciones activas en Kora Mercado
+                  </h2>
+                  <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-md mx-auto">
+                    Las tiendas y productos publicados por vendedores reales aparecerán aquí automáticamente.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedStoreId(null);
+                      setActiveView('catalog');
+                    }}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[42px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <StoreIcon className="w-4 h-4" />
+                    <span>Ir a Mi tienda para publicar</span>
+                  </button>
+                </div>
+              ) : (
+                feedProducts.map((product, idx) => {
+                  const count = idx + 1;
+                  const showReelsHighlight = idx === 1 && videos.length > 0;
+                  const isPubSlot = count % 20 === 0 && publicationAds.length > 0;
+                  const isBannerSlot = count % 30 === 0 && smallBannerAds.length > 0;
+                  const pubAd = isPubSlot
+                    ? publicationAds[Math.floor(idx / 20) % publicationAds.length]
+                    : null;
+                  const bannerAd = isBannerSlot
+                    ? smallBannerAds[Math.floor(idx / 30) % smallBannerAds.length]
+                    : null;
 
-                    {/* Reels strip embedded inside the social feed after 2nd publication */}
-                    {showReelsHighlight && (
-                      <section className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 space-y-3.5">
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="flex items-center gap-2">
-                            <Film className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                            <h2 className="font-display text-base font-bold text-zinc-900 dark:text-zinc-100">
-                              Reels comerciales
-                            </h2>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleSelectSocialTab('reels')}
-                            className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap cursor-pointer"
-                          >
-                            Ver todos ({videos.length})
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-                          {videos.slice(0, 3).map((v) => (
+                  return (
+                    <React.Fragment key={product.id}>
+                      <ProductCard product={product} layout="feed" />
+
+                      {/* Reels strip embedded inside the social feed after 2nd publication */}
+                      {showReelsHighlight && (
+                        <section className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 space-y-3.5">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-2">
+                              <Film className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                              <h2 className="font-display text-base font-bold text-zinc-900 dark:text-zinc-100">
+                                Reels comerciales
+                              </h2>
+                            </div>
                             <button
-                              key={v.id}
                               type="button"
                               onClick={() => handleSelectSocialTab('reels')}
-                              className="relative aspect-[9/14] rounded-xl overflow-hidden bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-left group cursor-pointer"
+                              className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap cursor-pointer"
                             >
-                              <img
-                                src={safeUrl(v.posterUrl)}
-                                alt={v.title}
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                              />
-                              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
-                              <div className="absolute top-2.5 right-2.5 w-7 h-7 rounded-full bg-black/55 text-white flex items-center justify-center">
-                                <Play className="w-3.5 h-3.5 fill-current" />
-                              </div>
-                              <div className="absolute bottom-2.5 left-2.5 right-2.5 text-white">
-                                <p className="text-[11px] font-semibold line-clamp-2 leading-snug">{v.title}</p>
-                              </div>
+                              Ver todos ({videos.length})
                             </button>
-                          ))}
-                        </div>
-                      </section>
-                    )}
+                          </div>
+                          <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+                            {videos.slice(0, 3).map((v) => (
+                              <button
+                                key={v.id}
+                                type="button"
+                                onClick={() => handleSelectSocialTab('reels')}
+                                className="relative aspect-[9/14] rounded-xl overflow-hidden bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-left group cursor-pointer"
+                              >
+                                <img
+                                  src={safeUrl(v.posterUrl)}
+                                  alt={v.title}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                />
+                                <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
+                                <div className="absolute top-2.5 right-2.5 w-7 h-7 rounded-full bg-black/55 text-white flex items-center justify-center">
+                                  <Play className="w-3.5 h-3.5 fill-current" />
+                                </div>
+                                <div className="absolute bottom-2.5 left-2.5 right-2.5 text-white">
+                                  <p className="text-[11px] font-semibold line-clamp-2 leading-snug">{v.title}</p>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </section>
+                      )}
 
-                    {sponsoredAd && renderSponsoredWallCard(sponsoredAd)}
-                  </React.Fragment>
-                );
-              })
-            )}
-          </div>
+                      {pubAd && renderNormalSponsoredPublication(pubAd, 'feed')}
+                      {bannerAd && renderSmallBannerAd(bannerAd)}
+                    </React.Fragment>
+                  );
+                })
+              )}
+            </div>
 
           {/* Right Discovery Sidebar (Desktop Sticky) */}
           <aside className="mt-8 lg:mt-0 lg:col-span-5 lg:sticky lg:top-24 space-y-5">
@@ -1179,6 +1303,7 @@ export function HomeView() {
               </div>
             )}
           </aside>
+          </div>
         </div>
       )}
 

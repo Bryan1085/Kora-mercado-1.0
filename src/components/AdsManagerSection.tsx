@@ -34,9 +34,10 @@ const PAYMENT_STATUS_LABELS: Record<string, string> = {
 };
 
 const PLACEMENT_LABELS: Record<string, string> = {
-  wall: 'Muro y prioridad',
-  hero: 'Carrusel portada',
-  both: 'Portada + Muro + Prioridad',
+  banner: 'Banner pequeño cada 30 artículos',
+  wall: 'Publicación c/20 + Banner c/30 artículos',
+  hero: 'Encabezados y carrusel',
+  both: 'Encabezados + Carrusel + Publicación c/20 + Banner c/30',
 };
 
 export function AdsManagerSection({ developerMode = false }: { developerMode?: boolean }) {
@@ -78,8 +79,8 @@ export function AdsManagerSection({ developerMode = false }: { developerMode?: b
   const [activateImmediately, setActivateImmediately] = useState<boolean>(showDeveloperTools);
   const [submitting, setSubmitting] = useState(false);
 
-  // Admin Tarifas / Cobro Editor
-  const [showRatesEditor, setShowRatesEditor] = useState(false);
+  // Admin Tarifas / Cobro Editor (open by default inside Developer Panel)
+  const [showRatesEditor, setShowRatesEditor] = useState<boolean>(Boolean(developerMode && isAdmin));
   const [settingsDraft, setSettingsDraft] = useState<AdSettings>(adSettings);
   const [planTextDrafts, setPlanTextDrafts] = useState<Array<{ priceCrc: string; durationDays: string }>>(() =>
     adSettings.plans.map((p) => ({
@@ -87,6 +88,10 @@ export function AdsManagerSection({ developerMode = false }: { developerMode?: b
       durationDays: String(p.durationDays),
     }))
   );
+
+  useEffect(() => {
+    setShowRatesEditor(Boolean(developerMode && isAdmin));
+  }, [developerMode, isAdmin]);
 
   useEffect(() => {
     setSettingsDraft(adSettings);
@@ -272,22 +277,36 @@ export function AdsManagerSection({ developerMode = false }: { developerMode?: b
           {/* Admin Rates & Payment Accounts Form */}
           {showRatesEditor && (
             <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const normalizedPlans = settingsDraft.plans.map((plan, idx) => ({
-                  ...plan,
-                  priceCrc: Math.max(0, Number(planTextDrafts[idx]?.priceCrc || 0)),
-                  durationDays: Math.max(
-                    1,
-                    Math.min(365, Math.floor(Number(planTextDrafts[idx]?.durationDays || 1)))
-                  ),
-                }));
-                await saveAdSettings({ ...settingsDraft, plans: normalizedPlans });
-                setShowRatesEditor(false);
-              }}
-              className="p-5 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 space-y-4 text-xs"
-            >
-              <h3 className="font-display text-base font-bold">Cuentas de cobro del desarrollador y planes</h3>
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const normalizedPlans = settingsDraft.plans.map((plan, idx) => {
+                    const rawPrice = planTextDrafts[idx]?.priceCrc ?? '';
+                    const rawDays = planTextDrafts[idx]?.durationDays ?? '';
+                    const parsedPrice = rawPrice.trim() ? Number(rawPrice) : plan.priceCrc;
+                    const parsedDays = rawDays.trim() ? Number(rawDays) : plan.durationDays;
+                    return {
+                      ...plan,
+                      priceCrc: Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : plan.priceCrc,
+                      durationDays: Math.max(
+                        1,
+                        Math.min(365, Math.floor(Number.isFinite(parsedDays) ? parsedDays : plan.durationDays))
+                      ),
+                    };
+                  });
+                  await saveAdSettings({ ...settingsDraft, plans: normalizedPlans });
+                }}
+                className="p-5 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 space-y-4 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-zinc-900 dark:text-zinc-100">
+                      Precios de los 3 planes de publicidad y cuentas de cobro
+                    </h3>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Define desde aquí el precio en colones (₡) de cada plan que pagarán los anunciantes.
+                    </p>
+                  </div>
+                </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-semibold mb-1">SINPE Móvil de cobro</label>
@@ -328,12 +347,22 @@ export function AdsManagerSection({ developerMode = false }: { developerMode?: b
                 {settingsDraft.plans.map((plan, idx) => (
                   <div
                     key={plan.id}
-                    className="p-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 space-y-2"
+                    className="p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 space-y-2.5 flex flex-col justify-between"
                   >
-                    <p className="font-semibold text-zinc-900 dark:text-zinc-100">{plan.name}</p>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <p className="font-bold text-zinc-900 dark:text-zinc-100">{plan.name}</p>
+                      <p className="text-[11px] text-amber-700 dark:text-amber-400 font-medium">
+                        {PLACEMENT_LABELS[plan.placement] || plan.placement}
+                      </p>
+                      <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug">
+                        {plan.description}
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 pt-1">
                       <div>
-                        <label className="block text-[11px] text-zinc-500">Precio (₡)</label>
+                        <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 mb-1">
+                          Precio (₡)
+                        </label>
                         <input
                           type="text"
                           inputMode="numeric"
@@ -345,11 +374,13 @@ export function AdsManagerSection({ developerMode = false }: { developerMode?: b
                             );
                           }}
                           placeholder="Ej. 5000"
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-price"
+                          className="w-full px-2.5 py-2 min-h-[38px] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-price text-sm font-semibold"
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] text-zinc-500">Días</label>
+                        <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 mb-1">
+                          Duración (días)
+                        </label>
                         <input
                           type="text"
                           inputMode="numeric"
@@ -361,7 +392,7 @@ export function AdsManagerSection({ developerMode = false }: { developerMode?: b
                             );
                           }}
                           placeholder="Ej. 15"
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-mono-num"
+                          className="w-full px-2.5 py-2 min-h-[38px] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 font-mono-num text-sm"
                         />
                       </div>
                     </div>
@@ -401,7 +432,7 @@ export function AdsManagerSection({ developerMode = false }: { developerMode?: b
               <span>Impulsar tienda con publicidad paga</span>
             </h2>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Destaca tu tienda en la portada principal, en banners cada 20 publicaciones y arriba en los resultados.
+              Elige entre los 3 planes: banner cada 30 artículos (7 días), publicación cada 20 + banner cada 30 (15 días), o encabezados, carrusel, publicación y banner (30 días).
             </p>
           </div>
         </div>

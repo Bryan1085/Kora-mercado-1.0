@@ -12,12 +12,14 @@ import {
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { useStore } from '../context/StoreContext';
+import { useRegisterBackHandler, useStore } from '../context/StoreContext';
 import type { AppView } from '../types';
 
 export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+
+  useRegisterBackHandler(showIOSGuide, () => setShowIOSGuide(false), 'modal');
 
   if (isInstalled) {
     return null;
@@ -163,7 +165,7 @@ export function MobileBottomNav() {
           }`}
         >
           <Store className="w-5 h-5" />
-          <span className="truncate max-w-[76px]">Tiendas</span>
+          <span className="truncate max-w-[76px]">Mall</span>
         </button>
 
         <button
@@ -183,7 +185,7 @@ export function MobileBottomNav() {
           type="button"
           onClick={() => {
             if (!user) {
-              pushToast('info', 'Inicia sesión con Google para acceder a tu panel.');
+              pushToast('info', 'Inicia sesión con Google para acceder a tu muro.');
               signInWithGoogle();
               return;
             }
@@ -196,7 +198,7 @@ export function MobileBottomNav() {
           }`}
         >
           <LayoutDashboard className="w-5 h-5" />
-          <span className="truncate max-w-[76px]">Panel</span>
+          <span className="truncate max-w-[76px]">Mi muro</span>
         </button>
 
         <button

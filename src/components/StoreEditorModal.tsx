@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, ShieldAlert, Store as StoreIcon, X } from 'lucide-react';
+import { AlertTriangle, ShieldAlert, Sparkles, Store as StoreIcon, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { SELLER_PRODUCT_TYPES } from '../data/defaults';
 import { MAX_LENGTHS, type Store } from '../types';
 import { checkProhibitedContent, PROHIBITED_CATEGORIES_NOTICE } from '../utils/moderation';
+import { AiCreatorChat, type StoreCreatorDraft } from './AiCreatorChat';
 
 interface StoreEditorModalProps {
   open: boolean;
@@ -40,6 +41,7 @@ export function StoreEditorModal({ open, store, onClose, onSaved }: StoreEditorM
   const [pickupEnabled, setPickupEnabled] = useState(true);
   const [codEnabled, setCodEnabled] = useState(true);
   const [status, setStatus] = useState<'active' | 'paused'>('active');
+  const [creationMode, setCreationMode] = useState<'ai' | 'form'>('ai');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -85,10 +87,30 @@ export function StoreEditorModal({ open, store, onClose, onSaved }: StoreEditorM
       setPickupEnabled(true);
       setCodEnabled(true);
       setStatus('active');
+      setCreationMode('ai');
     }
   }, [open, store, user?.email]);
 
   if (!open) return null;
+
+  const applyAiStoreDraft = (draft: StoreCreatorDraft) => {
+    setName(draft.name || '');
+    const knownType = SELLER_PRODUCT_TYPES.find((t) => t === draft.nicheCategory);
+    if (knownType) {
+      setNicheOption(knownType);
+      setCustomNiche('');
+    } else if (draft.nicheCategory) {
+      setNicheOption('Otro');
+      setCustomNiche(draft.nicheCategory);
+    }
+    setDescription(draft.description || '');
+    setWhatsapp(draft.whatsapp || '');
+    setPhysicalAddress(draft.physicalAddress || '');
+    setSinpePhone(draft.sinpePhone || draft.whatsapp || '');
+    setSinpeName(draft.sinpeName || draft.name || '');
+    setAccentColor(draft.accentColor || '#0F766E');
+    setDeliveryEnabled(draft.deliveryEnabled ?? true);
+  };
 
   const resolvedNiche =
     nicheOption === 'Otro'
@@ -168,34 +190,98 @@ export function StoreEditorModal({ open, store, onClose, onSaved }: StoreEditorM
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl my-auto max-h-[90vh] flex flex-col overflow-hidden"
       >
-        <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-400 flex items-center justify-center shrink-0">
-              <StoreIcon className="w-5 h-5" />
+              {!store && creationMode === 'ai' ? (
+                <Sparkles className="w-5 h-5" />
+              ) : (
+                <StoreIcon className="w-5 h-5" />
+              )}
             </div>
             <div className="min-w-0">
               <h2 className="font-display text-lg font-bold text-zinc-900 dark:text-zinc-100 truncate">
-                {store ? 'Editar tienda' : 'Crear nueva tienda'}
+                {store
+                  ? 'Editar tienda'
+                  : creationMode === 'ai'
+                  ? 'Crear tienda con asistente IA'
+                  : 'Crear nueva tienda'}
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                 {store
                   ? 'Actualiza el nombre, contacto, pagos y estado de tu tienda.'
+                  : creationMode === 'ai'
+                  ? 'Responde una pregunta a la vez y recibe consejos para tu nicho.'
                   : 'Agrega una tienda nueva a tu perfil para publicar y gestionar sus artículos.'}
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            aria-label="Cerrar ventana"
-            disabled={saving}
-            onClick={onClose}
-            className="p-2 rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!store && creationMode === 'form' && (
+              <button
+                type="button"
+                onClick={() => setCreationMode('ai')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-teal-700/30 text-teal-700 dark:text-teal-400 text-xs font-semibold hover:bg-teal-50 dark:hover:bg-teal-950/30 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Asistente IA</span>
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Cerrar ventana"
+              disabled={saving}
+              onClick={onClose}
+              className="p-2 rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
+        {!store && creationMode === 'ai' ? (
+          <AiCreatorChat
+            flow="store"
+            defaultEmail={user?.email || ''}
+            initialStoreDraft={{
+              name,
+              nicheCategory: nicheOption === 'Otro' ? customNiche : '',
+              description,
+              whatsapp,
+              physicalAddress,
+              sinpePhone,
+              sinpeName,
+              deliveryEnabled,
+              accentColor,
+            }}
+            onSwitchToForm={(draft) => {
+              applyAiStoreDraft(draft as StoreCreatorDraft);
+              setCreationMode('form');
+            }}
+            onSaveStore={async (draft) => {
+              const newStoreId = await createSellerStore({
+                name: draft.name.trim(),
+                nicheCategory: draft.nicheCategory.trim() || 'Artículos en general',
+                description:
+                  draft.description.trim() ||
+                  `Tienda especializada en ${(draft.nicheCategory || 'artículos').toLowerCase()}.`,
+                whatsapp: draft.whatsapp.trim(),
+                contactEmail: contactEmail.trim() || user?.email || '',
+                physicalAddress: draft.physicalAddress.trim(),
+                deliveryEnabled: draft.deliveryEnabled,
+                sinpePhone: (draft.sinpePhone || draft.whatsapp).trim(),
+                sinpeName: (draft.sinpeName || draft.name).trim(),
+                bankAccount: bankAccount.trim(),
+                accentColor: draft.accentColor || '#0F766E',
+              });
+              if (newStoreId) {
+                onSaved?.(newStoreId);
+                onClose();
+              }
+            }}
+          />
+        ) : (
         <form onSubmit={handleSubmit} className="p-5 overflow-y-auto space-y-4">
           {!moderationCheck.allowed ? (
             <div className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2.5">
@@ -465,6 +551,7 @@ export function StoreEditorModal({ open, store, onClose, onSaved }: StoreEditorM
             </button>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

@@ -244,7 +244,7 @@ service cloud.firestore {
 
     function isValidVideo(data) {
       return data.keys().hasAll(['storeId', 'sellerId', 'productId', 'title', 'videoUrl', 'posterUrl', 'likesCount', 'sharesCount', 'viewsCount', 'active', 'createdAt'])
-        && data.keys().hasOnly(['storeId', 'sellerId', 'productId', 'relatedProductIds', 'title', 'caption', 'videoUrl', 'posterUrl', 'likesCount', 'sharesCount', 'viewsCount', 'active', 'createdAt'])
+        && data.keys().hasOnly(['storeId', 'sellerId', 'productId', 'relatedProductIds', 'title', 'caption', 'videoUrl', 'posterUrl', 'audioUrl', 'audioTitle', 'audioVolume', 'videoVolume', 'audioStartSec', 'trimStartSec', 'trimEndSec', 'likesCount', 'sharesCount', 'viewsCount', 'active', 'createdAt'])
         && isValidId(data.storeId)
         && isValidId(data.sellerId)
         && isValidId(data.productId)
@@ -253,6 +253,13 @@ service cloud.firestore {
         && isOptionalString(data, 'caption', 300)
         && data.videoUrl is string && data.videoUrl.size() <= 500
         && isNonEmptyString(data.posterUrl, 500)
+        && isOptionalString(data, 'audioUrl', 500)
+        && isOptionalString(data, 'audioTitle', 120)
+        && (!('audioVolume' in data) || ((data.audioVolume is int || data.audioVolume is float) && data.audioVolume >= 0 && data.audioVolume <= 1))
+        && (!('videoVolume' in data) || ((data.videoVolume is int || data.videoVolume is float) && data.videoVolume >= 0 && data.videoVolume <= 1))
+        && (!('audioStartSec' in data) || ((data.audioStartSec is int || data.audioStartSec is float) && data.audioStartSec >= 0 && data.audioStartSec <= 600))
+        && (!('trimStartSec' in data) || ((data.trimStartSec is int || data.trimStartSec is float) && data.trimStartSec >= 0 && data.trimStartSec <= 600))
+        && (!('trimEndSec' in data) || ((data.trimEndSec is int || data.trimEndSec is float) && data.trimEndSec >= 0 && data.trimEndSec <= 600))
         && data.likesCount is int && data.likesCount >= 0
         && data.sharesCount is int && data.sharesCount >= 0
         && data.viewsCount is int && data.viewsCount >= 0
@@ -415,7 +422,7 @@ service cloud.firestore {
         && (!('isManagedByApp' in data) || data.isManagedByApp is bool)
         && isNonEmptyString(data.planId, 40)
         && isNonEmptyString(data.planName, 100)
-        && data.placement in ['wall', 'hero', 'both']
+        && data.placement in ['banner', 'wall', 'hero', 'both']
         && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 365
         && (data.amountCrc is int || data.amountCrc is float) && data.amountCrc >= 0
         && data.priorityWeight is int && data.priorityWeight >= 1 && data.priorityWeight <= 10
@@ -542,16 +549,24 @@ service cloud.firestore {
 
     function isValidStoreStatus(data) {
       return data.keys().hasAll(['storeId', 'sellerId', 'storeName', 'mediaType', 'caption', 'viewsCount', 'active', 'expiresAtMs', 'createdAt'])
-        && data.keys().hasOnly(['storeId', 'sellerId', 'storeName', 'storeLogoUrl', 'mediaType', 'mediaUrl', 'bgColor', 'caption', 'productId', 'viewsCount', 'active', 'expiresAtMs', 'createdAt'])
+        && data.keys().hasOnly(['storeId', 'sellerId', 'storeName', 'storeLogoUrl', 'mediaType', 'mediaUrl', 'posterUrl', 'bgColor', 'caption', 'productId', 'audioUrl', 'audioTitle', 'audioVolume', 'videoVolume', 'audioStartSec', 'trimStartSec', 'trimEndSec', 'viewsCount', 'active', 'expiresAtMs', 'createdAt'])
         && isValidId(data.storeId)
         && isValidId(data.sellerId)
         && isNonEmptyString(data.storeName, 100)
         && isOptionalString(data, 'storeLogoUrl', 500)
-        && data.mediaType in ['image', 'text']
+        && data.mediaType in ['video', 'image', 'text']
         && isOptionalString(data, 'mediaUrl', 500)
+        && isOptionalString(data, 'posterUrl', 500)
         && isOptionalString(data, 'bgColor', 30)
         && data.caption is string && data.caption.size() <= 280
         && isOptionalString(data, 'productId', 128)
+        && isOptionalString(data, 'audioUrl', 500)
+        && isOptionalString(data, 'audioTitle', 120)
+        && (!('audioVolume' in data) || ((data.audioVolume is int || data.audioVolume is float) && data.audioVolume >= 0 && data.audioVolume <= 1))
+        && (!('videoVolume' in data) || ((data.videoVolume is int || data.videoVolume is float) && data.videoVolume >= 0 && data.videoVolume <= 1))
+        && (!('audioStartSec' in data) || ((data.audioStartSec is int || data.audioStartSec is float) && data.audioStartSec >= 0 && data.audioStartSec <= 600))
+        && (!('trimStartSec' in data) || ((data.trimStartSec is int || data.trimStartSec is float) && data.trimStartSec >= 0 && data.trimStartSec <= 600))
+        && (!('trimEndSec' in data) || ((data.trimEndSec is int || data.trimEndSec is float) && data.trimEndSec >= 0 && data.trimEndSec <= 600))
         && data.viewsCount is int && data.viewsCount >= 0
         && data.active is bool
         && (data.expiresAtMs is int || data.expiresAtMs is float) && data.expiresAtMs >= 0
@@ -787,7 +802,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && (
           isAdmin() ||
-          (existing().sellerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['productId', 'relatedProductIds', 'title', 'caption', 'videoUrl', 'posterUrl', 'active'])) ||
+          (existing().sellerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['productId', 'relatedProductIds', 'title', 'caption', 'videoUrl', 'posterUrl', 'audioUrl', 'audioTitle', 'audioVolume', 'videoVolume', 'audioStartSec', 'trimStartSec', 'trimEndSec', 'active'])) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'sharesCount', 'viewsCount'])
             && incoming().sharesCount >= existing().sharesCount
             && incoming().viewsCount >= existing().viewsCount
@@ -1081,7 +1096,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && (
           isAdmin() ||
-          (existing().sellerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'mediaUrl', 'bgColor', 'productId', 'active', 'expiresAtMs'])) ||
+          (existing().sellerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'mediaUrl', 'posterUrl', 'bgColor', 'productId', 'audioUrl', 'audioTitle', 'audioVolume', 'videoVolume', 'audioStartSec', 'trimStartSec', 'trimEndSec', 'active', 'expiresAtMs'])) ||
           (existing().active == true && incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount']) && incoming().viewsCount == existing().viewsCount + 1)
         );
       allow delete: if isValidId(statusId) && isVerifiedUser() && (existing().sellerId == request.auth.uid || isAdmin());

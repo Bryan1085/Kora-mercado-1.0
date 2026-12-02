@@ -5,9 +5,11 @@ import {
   ChevronUp,
   Heart,
   MessageCircle,
+  Music,
   Pause,
   Play,
   Plus,
+  Scissors,
   Send,
   Share2,
   ShieldAlert,
@@ -19,10 +21,12 @@ import {
 } from 'lucide-react';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
-import { useStore } from '../context/StoreContext';
+import { useRegisterBackHandler, useStore } from '../context/StoreContext';
 import type { SocialComment } from '../types';
 import { formatPrice, safeUrl } from '../utils/format';
 import { checkProhibitedContent, PROHIBITED_CATEGORIES_NOTICE } from '../utils/moderation';
+import { generateVideoPosterUrl, uploadBlobToServer } from '../utils/videoAudioStudio';
+import { VideoMusicEditor, type EditedVideoResult } from './VideoMusicEditor';
 
 interface VideoFeedViewProps {
   embedded?: boolean;
@@ -80,9 +84,21 @@ export function VideoFeedView({ embedded = false }: VideoFeedViewProps) {
   const [newProductId, setNewProductId] = useState(products[0]?.id || '');
   const [newVideoUrl, setNewVideoUrl] = useState('');
   const [newPosterUrl, setNewPosterUrl] = useState('');
+  const [newAudioUrl, setNewAudioUrl] = useState('');
+  const [newAudioTitle, setNewAudioTitle] = useState('');
+  const [newAudioVolume, setNewAudioVolume] = useState(0.85);
+  const [newVideoVolume, setNewVideoVolume] = useState(0.5);
+  const [newAudioStartSec, setNewAudioStartSec] = useState(0);
+  const [newTrimStartSec, setNewTrimStartSec] = useState(0);
+  const [newTrimEndSec, setNewTrimEndSec] = useState(0);
+  const [videoEditorOpen, setVideoEditorOpen] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const reelAudioRef = useRef<HTMLAudioElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
+
+  useRegisterBackHandler(commentsOpen, () => setCommentsOpen(false), 'modal');
+  useRegisterBackHandler(uploadOpen, () => setUploadOpen(false), 'modal');
 
   const currentVideo = videos[activeIdx % Math.max(1, videos.length)];
   const mainProduct = currentVideo ? products.find((p) => p.id === currentVideo.productId) : undefined;
@@ -96,13 +112,55 @@ export function VideoFeedView({ embedded = false }: VideoFeedViewProps) {
     setCommentsOpen(false);
     setCommentText('');
     if (videoRef.current) {
-      videoRef.current.currentTime = 0;
+      const startSec = currentVideo?.trimStartSec || 0;
+      try {
+        videoRef.current.currentTime = startSec;
+      } catch {
+        // ignore before load
+      }
+      const vidVol = typeof currentVideo?.videoVolume === 'number' ? currentVideo.videoVolume : 1;
+      videoRef.current.muted = muted || vidVol <= 0.01;
+      videoRef.current.volume = Math.max(0, Math.min(1, vidVol));
       videoRef.current.play().catch(() => {});
+    }
+    if (reelAudioRef.current) {
+      if (currentVideo?.audioUrl) {
+        const audVol = typeof currentVideo.audioVolume === 'number' ? currentVideo.audioVolume : 0.85;
+        reelAudioRef.current.muted = muted || audVol <= 0.01;
+        reelAudioRef.current.volume = Math.max(0, Math.min(1, audVol));
+        try {
+          reelAudioRef.current.currentTime =
+            (currentVideo.audioStartSec || 0) % Math.max(1, reelAudioRef.current.duration || 8);
+        } catch {
+          // ignore
+        }
+        reelAudioRef.current.play().catch(() => {});
+      } else {
+        reelAudioRef.current.pause();
+      }
     }
     if (currentVideo) {
       interactVideo(currentVideo.id, 'viewsCount');
     }
-  }, [activeIdx]);
+  }, [activeIdx, currentVideo?.id]);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      const vidVol = typeof currentVideo?.videoVolume === 'number' ? currentVideo.videoVolume : 1;
+      videoRef.current.muted = muted || vidVol <= 0.01;
+      videoRef.current.volume = Math.max(0, Math.min(1, vidVol));
+    }
+    if (reelAudioRef.current && currentVideo?.audioUrl) {
+      const audVol = typeof currentVideo.audioVolume === 'number' ? currentVideo.audioVolume : 0.85;
+      reelAudioRef.current.muted = muted || audVol <= 0.01;
+      reelAudioRef.current.volume = Math.max(0, Math.min(1, audVol));
+      if (paused) {
+        reelAudioRef.current.pause();
+      } else {
+        reelAudioRef.current.play().catch(() => {});
+      }
+    }
+  }, [muted, paused, currentVideo]);
 
   useEffect(() => {
     if (!currentVideo?.id) {
@@ -144,9 +202,13 @@ export function VideoFeedView({ embedded = false }: VideoFeedViewProps) {
     }
     if (videoRef.current.paused) {
       videoRef.current.play().catch(() => {});
+      if (reelAudioRef.current && currentVideo?.audioUrl) {
+        reelAudioRef.current.play().catch(() => {});
+      }
       setPaused(false);
     } else {
       videoRef.current.pause();
+      reelAudioRef.current?.pause();
       setPaused(true);
     }
   };
@@ -176,28 +238,36 @@ export function VideoFeedView({ embedded = false }: VideoFeedViewProps) {
     if (!file) return;
     setUploadingFile(true);
     try {
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const res = await fetch('/api/uploads', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            filename: file.name,
-            mimeType: file.type,
-            base64Data: String(reader.result),
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Error subiendo video.');
-        setNewVideoUrl(data.url);
-        pushToast('success', 'Video cargado correctamente desde tu dispositivo.');
-        setUploadingFile(false);
-      };
-      reader.readAsDataURL(file);
+      const uploadedUrl = await uploadBlobToServer(file, file.name, file.type || 'video/mp4');
+      setNewVideoUrl(uploadedUrl);
+      setNewAudioUrl('');
+      setNewAudioTitle('');
+      setNewTrimStartSec(0);
+      setNewTrimEndSec(0);
+      if (!newPosterUrl.trim()) {
+        const poster = await generateVideoPosterUrl(uploadedUrl);
+        if (poster) setNewPosterUrl(poster);
+      }
+      pushToast('success', 'Video cargado. Puedes editarlo y agregarle música antes de publicar.');
     } catch (err: unknown) {
       pushToast('error', err instanceof Error ? err.message : 'No se pudo subir el video.');
+    } finally {
       setUploadingFile(false);
     }
+  };
+
+  const handleApplyReelEdit = (edited: EditedVideoResult) => {
+    setNewVideoUrl(edited.videoUrl);
+    if (edited.posterUrl) setNewPosterUrl(edited.posterUrl);
+    setNewAudioUrl(edited.audioUrl || '');
+    setNewAudioTitle(edited.audioTitle || '');
+    setNewAudioVolume(edited.audioVolume);
+    setNewVideoVolume(edited.videoVolume);
+    setNewAudioStartSec(edited.audioStartSec);
+    setNewTrimStartSec(edited.trimStartSec);
+    setNewTrimEndSec(edited.trimEndSec);
+    setVideoEditorOpen(false);
+    pushToast('success', 'Edición y música aplicadas al reel.');
   };
 
   const reelModeration = checkProhibitedContent([newTitle, newCaption]);
@@ -222,12 +292,24 @@ export function VideoFeedView({ embedded = false }: VideoFeedViewProps) {
       caption: newCaption.trim(),
       videoUrl: newVideoUrl.trim(),
       posterUrl: newPosterUrl.trim() || linked.images[0],
+      audioUrl: newAudioUrl || undefined,
+      audioTitle: newAudioTitle || undefined,
+      audioVolume: newAudioVolume,
+      videoVolume: newVideoVolume,
+      audioStartSec: newAudioStartSec,
+      trimStartSec: newTrimStartSec > 0 ? newTrimStartSec : undefined,
+      trimEndSec: newTrimEndSec > 0 ? newTrimEndSec : undefined,
       active: true,
     });
     setUploadOpen(false);
     setNewTitle('');
     setNewCaption('');
     setNewVideoUrl('');
+    setNewPosterUrl('');
+    setNewAudioUrl('');
+    setNewAudioTitle('');
+    setNewTrimStartSec(0);
+    setNewTrimEndSec(0);
     setActiveIdx(videos.length);
   };
 
@@ -315,8 +397,26 @@ export function VideoFeedView({ embedded = false }: VideoFeedViewProps) {
                 poster={safeUrl(currentVideo.posterUrl)}
                 autoPlay
                 loop
-                muted={muted}
+                muted={muted || (typeof currentVideo.videoVolume === 'number' && currentVideo.videoVolume <= 0.01)}
                 playsInline
+                onLoadedMetadata={(e) => {
+                  const vid = e.currentTarget;
+                  const start = currentVideo.trimStartSec || 0;
+                  if (start > 0 && start < vid.duration) vid.currentTime = start;
+                }}
+                onTimeUpdate={(e) => {
+                  const vid = e.currentTarget;
+                  const start = currentVideo.trimStartSec || 0;
+                  const end = currentVideo.trimEndSec || 0;
+                  if (end > start && vid.currentTime >= end) {
+                    vid.currentTime = start;
+                    if (reelAudioRef.current && currentVideo.audioUrl) {
+                      reelAudioRef.current.currentTime =
+                        (currentVideo.audioStartSec || 0) %
+                        Math.max(1, reelAudioRef.current.duration || 8);
+                    }
+                  }
+                }}
                 onClick={togglePlay}
                 className="w-full h-full object-cover cursor-pointer"
               />
@@ -331,6 +431,16 @@ export function VideoFeedView({ embedded = false }: VideoFeedViewProps) {
                   }`}
                 />
               </div>
+            )}
+
+            {safeUrl(currentVideo.audioUrl) && (
+              <audio
+                ref={reelAudioRef}
+                src={safeUrl(currentVideo.audioUrl)}
+                loop
+                autoPlay={!paused}
+                muted={muted || (typeof currentVideo.audioVolume === 'number' && currentVideo.audioVolume <= 0.01)}
+              />
             )}
 
             <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/35 pointer-events-none" />
@@ -472,7 +582,13 @@ export function VideoFeedView({ embedded = false }: VideoFeedViewProps) {
 
             {/* Bottom Product Overlay */}
             <div className="absolute bottom-4 left-4 right-16 space-y-2.5 text-white">
-              <div className="space-y-1">
+              <div className="space-y-1.5">
+                {currentVideo.audioTitle && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-black/55 border border-white/20 text-[11px] font-medium text-teal-200">
+                    <Music className="w-3 h-3" />
+                    <span>{currentVideo.audioTitle}</span>
+                  </span>
+                )}
                 <h3 className="text-sm sm:text-base font-bold leading-snug">{currentVideo.title}</h3>
                 {currentVideo.caption && (
                   <p className="text-xs text-zinc-200 line-clamp-2">{currentVideo.caption}</p>
@@ -785,15 +901,40 @@ export function VideoFeedView({ embedded = false }: VideoFeedViewProps) {
                 />
               </div>
 
-              <div>
+              <div className="space-y-2.5">
                 <label className="block text-xs font-medium mb-1">Subir archivo de video desde tu dispositivo (MP4 / WEBM)</label>
                 <label className="flex items-center justify-center gap-2 p-4 rounded-xl border-2 border-dashed border-zinc-300 dark:border-zinc-700 cursor-pointer hover:border-teal-600">
                   <Upload className="w-4 h-4 text-teal-700" />
                   <span className="text-xs font-medium">
-                    {uploadingFile ? 'Subiendo video...' : newVideoUrl ? 'Video listo' : 'Seleccionar video MP4 / WEBM'}
+                    {uploadingFile ? 'Subiendo video...' : newVideoUrl ? 'Video listo (cambiar)' : 'Seleccionar video MP4 / WEBM'}
                   </span>
                   <input type="file" accept="video/mp4,video/webm,video/quicktime" onChange={handleVideoFileUpload} className="hidden" />
                 </label>
+
+                {newVideoUrl && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        Video preparado
+                      </p>
+                      {newAudioTitle && (
+                        <p className="text-[11px] text-teal-700 dark:text-teal-400 inline-flex items-center gap-1 mt-0.5">
+                          <Music className="w-3 h-3" />
+                          <span>{newAudioTitle}</span>
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setVideoEditorOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <Scissors className="w-3.5 h-3.5" />
+                      <Music className="w-3.5 h-3.5" />
+                      <span>{newAudioTitle ? 'Editar / cambiar música' : 'Editar y agregar música'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -827,6 +968,21 @@ export function VideoFeedView({ embedded = false }: VideoFeedViewProps) {
           </form>
         </div>
       )}
+
+      <VideoMusicEditor
+        open={videoEditorOpen && Boolean(newVideoUrl)}
+        sourceVideoUrl={newVideoUrl}
+        maxDurationSec={90}
+        initialAudioUrl={newAudioUrl}
+        initialAudioTitle={newAudioTitle}
+        initialAudioVolume={newAudioVolume}
+        initialVideoVolume={newVideoVolume}
+        initialAudioStartSec={newAudioStartSec}
+        initialTrimStartSec={newTrimStartSec}
+        initialTrimEndSec={newTrimEndSec}
+        onClose={() => setVideoEditorOpen(false)}
+        onApply={handleApplyReelEdit}
+      />
     </>
   );
 

@@ -13,6 +13,13 @@ import { useStore } from '../context/StoreContext';
 import type { AdPlan } from '../types';
 import { formatPrice, safeUrl } from '../utils/format';
 
+const PLACEMENT_LABELS: Record<string, string> = {
+  banner: 'Banner pequeño cada 30 artículos',
+  wall: 'Publicación c/20 + Banner c/30 artículos',
+  hero: 'Encabezados y carrusel',
+  both: 'Encabezados + Carrusel + Publicación + Banner',
+};
+
 export function AdvertiseModal() {
   const {
     user,
@@ -38,7 +45,7 @@ export function AdvertiseModal() {
   const [contactWhatsapp, setContactWhatsapp] = useState<string>('');
   const [targetUrl, setTargetUrl] = useState<string>('');
   const [selectedPlanId, setSelectedPlanId] = useState<string>(
-    adSettings.plans[1]?.id || adSettings.plans[0]?.id || 'spotlight-15d'
+    adSettings.plans[0]?.id || 'boost-7d'
   );
   const [title, setTitle] = useState<string>('');
   const [subtitle, setSubtitle] = useState<string>('');
@@ -264,7 +271,7 @@ export function AdvertiseModal() {
                       </span>
                     </div>
                     <p className="text-[11px] text-amber-700 dark:text-amber-400 font-medium">
-                      {plan.durationDays} días de exposición
+                      {PLACEMENT_LABELS[plan.placement] || `${plan.durationDays} días`} · {plan.durationDays} días
                     </p>
                     <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug">
                       {plan.description}

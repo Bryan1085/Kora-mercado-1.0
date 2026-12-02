@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   collection,
   deleteDoc,
@@ -20,6 +20,7 @@ import {
   DEFAULT_AD_SETTINGS,
   DEFAULT_PLATFORM_CONFIG,
   LEGACY_TEST_SEED_IDS,
+  normalizeAdSettings,
 } from '../data/defaults';
 import {
   MAX_LENGTHS,
@@ -272,11 +273,19 @@ interface StoreContextValue {
   markStatusViewed: (statusId: string) => void;
   createStoreStatus: (input: {
     storeId: string;
-    mediaType: 'image' | 'text';
+    mediaType: 'video' | 'image' | 'text';
     mediaUrl?: string;
+    posterUrl?: string;
     bgColor?: string;
     caption: string;
     productId?: string;
+    audioUrl?: string;
+    audioTitle?: string;
+    audioVolume?: number;
+    videoVolume?: number;
+    audioStartSec?: number;
+    trimStartSec?: number;
+    trimEndSec?: number;
   }) => Promise<boolean>;
   deleteStoreStatus: (statusId: string) => Promise<void>;
   toggleProductLike: (productId: string) => Promise<void>;
@@ -318,6 +327,10 @@ interface StoreContextValue {
   developerInvites: DeveloperInvite[];
   addDeveloper: (input: { email: string; displayName?: string }) => Promise<boolean>;
   removeDeveloper: (target: { kind: 'admin' | 'invite'; id: string; email?: string }) => Promise<void>;
+
+  // Hardware / Phone Back Navigation Stack
+  registerBackHandler: (id: string, priority: 'modal' | 'subview', onBack: () => void) => void;
+  unregisterBackHandler: (id: string) => void;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -457,6 +470,248 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setCurrencyState(c);
     localStorage.setItem(CURRENCY_KEY, c);
   }, []);
+
+  // --- Mobile / Browser Back Button Navigation Manager ---
+  const localBackStackRef = useRef<
+    Array<{ id: string; priority: 'modal' | 'subview'; onBack: () => void }>
+  >([]);
+  const viewHistoryRef = useRef<Array<{ view: AppView; storeId: string | null }>>([
+    { view: 'home', storeId: null },
+  ]);
+  const restoringViewFromBackRef = useRef(false);
+  const lastRootBackRef = useRef(0);
+  const exitingAppRef = useRef(false);
+
+  const backStateRef = useRef({
+    activeView,
+    selectedStoreId,
+    selectedProduct,
+    cartOpen,
+    aiOpen,
+    chatTab,
+    activeChatId,
+    adModalOpen,
+    shareTarget,
+    filterPanelOpen,
+    notificationModalOpen,
+    tutorialRole,
+  });
+  backStateRef.current = {
+    activeView,
+    selectedStoreId,
+    selectedProduct,
+    cartOpen,
+    aiOpen,
+    chatTab,
+    activeChatId,
+    adModalOpen,
+    shareTarget,
+    filterPanelOpen,
+    notificationModalOpen,
+    tutorialRole,
+  };
+
+  const ensureHistoryGuard = useCallback(() => {
+    if (typeof window === 'undefined' || exitingAppRef.current) return;
+    try {
+      const st = window.history.state as { koraMarker?: string } | null;
+      if (!st || st.koraMarker !== 'guard') {
+        window.history.pushState({ koraMarker: 'guard' }, '');
+      }
+    } catch {
+      // Ignore restricted history API contexts
+    }
+  }, []);
+
+  const registerBackHandler = useCallback(
+    (id: string, priority: 'modal' | 'subview', onBack: () => void) => {
+      localBackStackRef.current = [
+        ...localBackStackRef.current.filter((item) => item.id !== id),
+        { id, priority, onBack },
+      ];
+      ensureHistoryGuard();
+    },
+    [ensureHistoryGuard]
+  );
+
+  const unregisterBackHandler = useCallback((id: string) => {
+    localBackStackRef.current = localBackStackRef.current.filter((item) => item.id !== id);
+  }, []);
+
+  // Track view transitions so Back navigates to previously visited views
+  useEffect(() => {
+    if (restoringViewFromBackRef.current) {
+      restoringViewFromBackRef.current = false;
+      return;
+    }
+    const stack = viewHistoryRef.current;
+    const top = stack[stack.length - 1];
+    if (!top || top.view !== activeView || top.storeId !== selectedStoreId) {
+      stack.push({ view: activeView, storeId: selectedStoreId });
+      if (stack.length > 30) {
+        stack.shift();
+      }
+    }
+    ensureHistoryGuard();
+  }, [activeView, selectedStoreId, ensureHistoryGuard]);
+
+  // Keep guard active whenever any global overlay/modal opens
+  useEffect(() => {
+    if (
+      selectedProduct ||
+      cartOpen ||
+      aiOpen ||
+      adModalOpen ||
+      shareTarget ||
+      filterPanelOpen ||
+      notificationModalOpen ||
+      tutorialRole
+    ) {
+      ensureHistoryGuard();
+    }
+  }, [
+    selectedProduct,
+    cartOpen,
+    aiOpen,
+    adModalOpen,
+    shareTarget,
+    filterPanelOpen,
+    notificationModalOpen,
+    tutorialRole,
+    ensureHistoryGuard,
+  ]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const currentState = window.history.state as { koraMarker?: string } | null;
+      if (!currentState?.koraMarker) {
+        window.history.replaceState({ koraMarker: 'root' }, '');
+      }
+      ensureHistoryGuard();
+    } catch {
+      // Ignore restricted history API contexts
+    }
+
+    const handleUserGesture = () => {
+      ensureHistoryGuard();
+    };
+
+    const handlePopState = () => {
+      if (exitingAppRef.current) return;
+
+      // 1. Local modals/drawers (LIFO order)
+      const localModals = localBackStackRef.current.filter((item) => item.priority === 'modal');
+      if (localModals.length > 0) {
+        const topModal = localModals[localModals.length - 1];
+        topModal.onBack();
+        ensureHistoryGuard();
+        return;
+      }
+
+      // 2. Global overlays/modals (topmost layer down)
+      const cur = backStateRef.current;
+      if (cur.tutorialRole) {
+        setTutorialRole(null);
+        ensureHistoryGuard();
+        return;
+      }
+      if (cur.notificationModalOpen) {
+        setNotificationModalOpen(false);
+        ensureHistoryGuard();
+        return;
+      }
+      if (cur.shareTarget) {
+        setShareTarget(null);
+        ensureHistoryGuard();
+        return;
+      }
+      if (cur.adModalOpen) {
+        setAdModalOpen(false);
+        ensureHistoryGuard();
+        return;
+      }
+      if (cur.cartOpen) {
+        setCartOpen(false);
+        ensureHistoryGuard();
+        return;
+      }
+      if (cur.aiOpen) {
+        if (cur.chatTab === 'direct' && cur.activeChatId) {
+          setActiveChatId(null);
+        } else {
+          setAiOpen(false);
+        }
+        ensureHistoryGuard();
+        return;
+      }
+      if (cur.selectedProduct) {
+        setSelectedProduct(null);
+        ensureHistoryGuard();
+        return;
+      }
+      if (cur.filterPanelOpen) {
+        setFilterPanelOpen(false);
+        ensureHistoryGuard();
+        return;
+      }
+
+      // 3. Local subviews (e.g. selected store inside Panel, Reels/Tiendas sub-tab in HomeView)
+      const localSubviews = localBackStackRef.current.filter((item) => item.priority === 'subview');
+      if (localSubviews.length > 0) {
+        const topSub = localSubviews[localSubviews.length - 1];
+        topSub.onBack();
+        ensureHistoryGuard();
+        return;
+      }
+
+      // 4. Previous app view / store history stack
+      if (viewHistoryRef.current.length > 1) {
+        viewHistoryRef.current.pop();
+        const prev = viewHistoryRef.current[viewHistoryRef.current.length - 1];
+        if (prev) {
+          restoringViewFromBackRef.current = true;
+          setSelectedStoreId(prev.storeId);
+          setActiveView(prev.view);
+          ensureHistoryGuard();
+          return;
+        }
+      }
+
+      // 5. Fallback to Home if currently on another view
+      if (cur.activeView !== 'home' || cur.selectedStoreId !== null) {
+        restoringViewFromBackRef.current = true;
+        viewHistoryRef.current = [{ view: 'home', storeId: null }];
+        setSelectedStoreId(null);
+        setActiveView('home');
+        ensureHistoryGuard();
+        return;
+      }
+
+      // 6. At Home root: double-press Back within 2.2s to exit intentionally
+      const now = Date.now();
+      if (now - lastRootBackRef.current < 2200) {
+        exitingAppRef.current = true;
+        window.history.back();
+        setTimeout(() => {
+          exitingAppRef.current = false;
+        }, 1200);
+        return;
+      }
+      lastRootBackRef.current = now;
+      pushToast('info', 'Toca atrás una vez más para salir');
+      ensureHistoryGuard();
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener('pointerdown', handleUserGesture, { passive: true });
+    window.addEventListener('keydown', handleUserGesture, { passive: true });
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('pointerdown', handleUserGesture);
+      window.removeEventListener('keydown', handleUserGesture);
+    };
+  }, [ensureHistoryGuard, pushToast]);
 
   const isPrimaryDeveloper = Boolean(user && user.email === ADMIN_EMAIL && user.emailVerified);
   const isAdmin = Boolean(user && user.emailVerified && (user.email === ADMIN_EMAIL || isDbAdmin));
@@ -629,6 +884,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
         configOps++;
+      } else {
+        const existingAdCfg = adCfgSnap.data() as Partial<AdSettings>;
+        const rawPlans = Array.isArray(existingAdCfg.plans) ? existingAdCfg.plans : [];
+        const needsAdPlanSync =
+          rawPlans.length !== 3 ||
+          rawPlans[0]?.placement !== 'banner' ||
+          rawPlans[1]?.placement !== 'wall' ||
+          rawPlans[2]?.placement !== 'both' ||
+          rawPlans[0]?.name !== DEFAULT_AD_SETTINGS.plans[0].name ||
+          rawPlans[1]?.name !== DEFAULT_AD_SETTINGS.plans[1].name ||
+          rawPlans[2]?.name !== DEFAULT_AD_SETTINGS.plans[2].name;
+        if (needsAdPlanSync) {
+          const synced = normalizeAdSettings(existingAdCfg);
+          configBatch.set(adCfgRef, {
+            developerSinpePhone: synced.developerSinpePhone,
+            developerSinpeName: synced.developerSinpeName,
+            developerBankAccount: synced.developerBankAccount,
+            plans: synced.plans,
+            updatedAt: serverTimestamp(),
+          });
+          configOps++;
+        }
       }
 
       if (configOps > 0) {
@@ -871,7 +1148,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         doc(db, 'adSettings', 'global'),
         (snap) => {
           if (snap.exists()) {
-            setAdSettings({ ...DEFAULT_AD_SETTINGS, ...(snap.data() as AdSettings) });
+            setAdSettings(normalizeAdSettings(snap.data() as Partial<AdSettings>));
           }
         },
         () => {
@@ -2412,14 +2689,40 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       const videoId = sanitizeId(`vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
       try {
-        await setDoc(doc(db, 'videos', videoId), {
-          ...video,
+        const docPayload: Record<string, unknown> = {
+          storeId: sanitizeId(video.storeId),
           sellerId: user.uid,
+          productId: sanitizeId(video.productId),
+          relatedProductIds: Array.isArray(video.relatedProductIds) ? video.relatedProductIds.slice(0, 6) : [],
+          title: video.title.trim().slice(0, 140),
+          caption: (video.caption || '').trim().slice(0, 300),
+          videoUrl: video.videoUrl.trim().slice(0, 500),
+          posterUrl: video.posterUrl.trim().slice(0, 500),
+          active: Boolean(video.active),
           likesCount: 0,
           sharesCount: 0,
           viewsCount: 0,
           createdAt: serverTimestamp(),
-        });
+        };
+        if (video.audioUrl?.trim()) docPayload.audioUrl = video.audioUrl.trim().slice(0, 500);
+        if (video.audioTitle?.trim()) docPayload.audioTitle = video.audioTitle.trim().slice(0, 120);
+        if (typeof video.audioVolume === 'number' && Number.isFinite(video.audioVolume)) {
+          docPayload.audioVolume = Math.max(0, Math.min(1, video.audioVolume));
+        }
+        if (typeof video.videoVolume === 'number' && Number.isFinite(video.videoVolume)) {
+          docPayload.videoVolume = Math.max(0, Math.min(1, video.videoVolume));
+        }
+        if (typeof video.audioStartSec === 'number' && Number.isFinite(video.audioStartSec)) {
+          docPayload.audioStartSec = Math.max(0, Math.min(600, video.audioStartSec));
+        }
+        if (typeof video.trimStartSec === 'number' && Number.isFinite(video.trimStartSec)) {
+          docPayload.trimStartSec = Math.max(0, Math.min(600, video.trimStartSec));
+        }
+        if (typeof video.trimEndSec === 'number' && Number.isFinite(video.trimEndSec)) {
+          docPayload.trimEndSec = Math.max(0, Math.min(600, video.trimEndSec));
+        }
+
+        await setDoc(doc(db, 'videos', videoId), docPayload);
         await syncSellerGamification(user.uid, config.xpRules.xpPerVideo);
         pushToast('success', 'Video comercial publicado. Ganaste XP de creador.');
       } catch (err) {
@@ -2861,15 +3164,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         pushToast('error', 'Solo el desarrollador administrador puede editar las tarifas.');
         return;
       }
+      const normalized = normalizeAdSettings(settings);
       try {
         await setDoc(doc(db, 'adSettings', 'global'), {
-          developerSinpePhone: settings.developerSinpePhone.trim().slice(0, 30),
-          developerSinpeName: settings.developerSinpeName.trim().slice(0, 100),
-          developerBankAccount: settings.developerBankAccount.trim().slice(0, 120),
-          plans: settings.plans.slice(0, 8),
+          developerSinpePhone: normalized.developerSinpePhone.trim().slice(0, 30),
+          developerSinpeName: normalized.developerSinpeName.trim().slice(0, 100),
+          developerBankAccount: normalized.developerBankAccount.trim().slice(0, 120),
+          plans: normalized.plans.slice(0, 8),
           updatedAt: serverTimestamp(),
         });
-        pushToast('success', 'Tarifas y cuentas de cobro actualizadas.');
+        pushToast('success', 'Precios de los 3 planes y cuentas de cobro actualizados.');
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, 'adSettings/global');
       }
@@ -3305,11 +3609,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const createStoreStatus = useCallback(
     async (input: {
       storeId: string;
-      mediaType: 'image' | 'text';
+      mediaType: 'video' | 'image' | 'text';
       mediaUrl?: string;
+      posterUrl?: string;
       bgColor?: string;
       caption: string;
       productId?: string;
+      audioUrl?: string;
+      audioTitle?: string;
+      audioVolume?: number;
+      videoVolume?: number;
+      audioStartSec?: number;
+      trimStartSec?: number;
+      trimEndSec?: number;
     }): Promise<boolean> => {
       let activeUser = user || auth.currentUser;
       if (!activeUser) {
@@ -3336,6 +3648,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         pushToast('error', modCheck.message || 'Estado bloqueado por políticas de Kora Mercado.');
         return false;
       }
+      if (input.mediaType === 'video' && !input.mediaUrl?.trim()) {
+        pushToast('error', 'Sube un video corto para publicar tu estado.');
+        return false;
+      }
       if (input.mediaType === 'image' && !input.mediaUrl?.trim()) {
         pushToast('error', 'Sube o selecciona una imagen para tu estado.');
         return false;
@@ -3343,7 +3659,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const statusId = sanitizeId(`st-${activeUser.uid.slice(0, 6)}-${Date.now()}`);
       try {
-        await setDoc(doc(db, 'storeStatuses', statusId), {
+        const statusPayload: Record<string, unknown> = {
           storeId: sanitizeId(targetStore.id),
           sellerId: activeUser.uid,
           storeName: targetStore.name.slice(0, 100),
@@ -3357,7 +3673,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           active: true,
           expiresAtMs: Date.now() + 24 * 60 * 60 * 1000,
           createdAt: serverTimestamp(),
-        });
+        };
+        if (input.posterUrl?.trim()) statusPayload.posterUrl = input.posterUrl.trim().slice(0, 500);
+        if (input.audioUrl?.trim()) statusPayload.audioUrl = input.audioUrl.trim().slice(0, 500);
+        if (input.audioTitle?.trim()) statusPayload.audioTitle = input.audioTitle.trim().slice(0, 120);
+        if (typeof input.audioVolume === 'number' && Number.isFinite(input.audioVolume)) {
+          statusPayload.audioVolume = Math.max(0, Math.min(1, input.audioVolume));
+        }
+        if (typeof input.videoVolume === 'number' && Number.isFinite(input.videoVolume)) {
+          statusPayload.videoVolume = Math.max(0, Math.min(1, input.videoVolume));
+        }
+        if (typeof input.audioStartSec === 'number' && Number.isFinite(input.audioStartSec)) {
+          statusPayload.audioStartSec = Math.max(0, Math.min(600, input.audioStartSec));
+        }
+        if (typeof input.trimStartSec === 'number' && Number.isFinite(input.trimStartSec)) {
+          statusPayload.trimStartSec = Math.max(0, Math.min(600, input.trimStartSec));
+        }
+        if (typeof input.trimEndSec === 'number' && Number.isFinite(input.trimEndSec)) {
+          statusPayload.trimEndSec = Math.max(0, Math.min(600, input.trimEndSec));
+        }
+
+        await setDoc(doc(db, 'storeStatuses', statusId), statusPayload);
         pushToast('success', 'Estado publicado por 24 horas.');
         return true;
       } catch (err) {
@@ -3866,6 +4202,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       addProductComment,
       addVideoComment,
       openChatWithStore,
+      registerBackHandler,
+      unregisterBackHandler,
     }),
     [
       user,
@@ -3995,6 +4333,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       addProductComment,
       addVideoComment,
       openChatWithStore,
+      registerBackHandler,
+      unregisterBackHandler,
     ]
   );
 
@@ -4005,6 +4345,23 @@ export function useStore(): StoreContextValue {
   const ctx = useContext(StoreContext);
   if (!ctx) throw new Error('useStore debe usarse dentro de StoreProvider.');
   return ctx;
+}
+
+export function useRegisterBackHandler(
+  active: boolean,
+  onBack: () => void,
+  priority: 'modal' | 'subview' = 'modal'
+): void {
+  const { registerBackHandler, unregisterBackHandler } = useStore();
+  const id = useId();
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
+
+  useEffect(() => {
+    if (!active) return;
+    registerBackHandler(id, priority, () => onBackRef.current());
+    return () => unregisterBackHandler(id);
+  }, [active, id, priority, registerBackHandler, unregisterBackHandler]);
 }
 
 export type { ProductReview };

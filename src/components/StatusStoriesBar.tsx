@@ -1,25 +1,32 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  Film,
   Image as ImageIcon,
   MessageCircle,
+  Music,
   Pause,
   Play,
   Plus,
+  Scissors,
   Send,
   ShieldAlert,
   ShoppingBag,
   Trash2,
   Type,
   Upload,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import { useRegisterBackHandler, useStore } from '../context/StoreContext';
 import type { StoreStatus } from '../types';
 import { buildWhatsAppUrl, formatPrice, safeUrl } from '../utils/format';
 import { checkProhibitedContent, PROHIBITED_CATEGORIES_NOTICE } from '../utils/moderation';
+import { generateVideoPosterUrl, uploadBlobToServer } from '../utils/videoAudioStudio';
+import { VideoMusicEditor, type EditedVideoResult } from './VideoMusicEditor';
 
 const TEXT_STATUS_COLORS = [
   { id: '#0F766E', label: 'Esmeralda' },
@@ -61,18 +68,42 @@ export function StatusStoriesBar() {
   const [viewerStoreIdx, setViewerStoreIdx] = useState<number | null>(null);
   const [viewerItemIdx, setViewerItemIdx] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [videoProgress, setVideoProgress] = useState(0);
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
 
+  const storyVideoRef = useRef<HTMLVideoElement | null>(null);
+  const storyAudioRef = useRef<HTMLAudioElement | null>(null);
+
   const [creatorOpen, setCreatorOpen] = useState(false);
   const [creatorStoreId, setCreatorStoreId] = useState('');
-  const [creatorMediaType, setCreatorMediaType] = useState<'image' | 'text'>('image');
+  const [creatorMediaType, setCreatorMediaType] = useState<'video' | 'image' | 'text'>('video');
   const [creatorMediaUrl, setCreatorMediaUrl] = useState('');
+  const [creatorPosterUrl, setCreatorPosterUrl] = useState('');
   const [creatorBgColor, setCreatorBgColor] = useState('#0F766E');
   const [creatorCaption, setCreatorCaption] = useState('');
   const [creatorProductId, setCreatorProductId] = useState('');
-  const [uploadingImg, setUploadingImg] = useState(false);
+  const [creatorAudioUrl, setCreatorAudioUrl] = useState('');
+  const [creatorAudioTitle, setCreatorAudioTitle] = useState('');
+  const [creatorAudioVolume, setCreatorAudioVolume] = useState(0.85);
+  const [creatorVideoVolume, setCreatorVideoVolume] = useState(0.5);
+  const [creatorAudioStartSec, setCreatorAudioStartSec] = useState(0);
+  const [creatorTrimStartSec, setCreatorTrimStartSec] = useState(0);
+  const [creatorTrimEndSec, setCreatorTrimEndSec] = useState(0);
+  const [videoEditorOpen, setVideoEditorOpen] = useState(false);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
   const [submittingStatus, setSubmittingStatus] = useState(false);
+
+  useRegisterBackHandler(
+    viewerStoreIdx !== null,
+    () => {
+      setViewerStoreIdx(null);
+      setViewerItemIdx(0);
+    },
+    'modal'
+  );
+  useRegisterBackHandler(creatorOpen, () => setCreatorOpen(false), 'modal');
 
   const canCreateStatus = Boolean(user && (myStores.length > 0 || isAdmin));
   const availableSellerStores = useMemo(
@@ -90,7 +121,12 @@ export function StatusStoriesBar() {
     const groups = new Map<string, GroupedStoreStatuses>();
     for (const st of storeStatuses) {
       const store = stores.find((s) => s.id === st.storeId);
-      const logo = st.storeLogoUrl || store?.logoUrl || st.mediaUrl || '';
+      const logo =
+        st.storeLogoUrl ||
+        store?.logoUrl ||
+        st.posterUrl ||
+        (st.mediaType === 'image' ? st.mediaUrl : '') ||
+        '';
       const existing = groups.get(st.storeId);
       const isSeen = viewedStatusIds.includes(st.id);
       if (!existing) {
@@ -123,7 +159,7 @@ export function StatusStoriesBar() {
     }
   }, [activeStatus, markStatusViewed]);
 
-  const goNext = () => {
+  const goNext = useCallback(() => {
     if (viewerStoreIdx === null || !activeGroup) return;
     if (viewerItemIdx + 1 < activeGroup.statuses.length) {
       setViewerItemIdx(viewerItemIdx + 1);
@@ -134,7 +170,7 @@ export function StatusStoriesBar() {
       setViewerStoreIdx(null);
       setViewerItemIdx(0);
     }
-  };
+  }, [viewerStoreIdx, activeGroup, viewerItemIdx, groupedStores.length]);
 
   const goPrev = () => {
     if (viewerStoreIdx === null || !activeGroup) return;
@@ -147,14 +183,92 @@ export function StatusStoriesBar() {
     }
   };
 
-  // Auto-advance timer like WhatsApp Statuses
+  // Synchronize video + music track playback in Story Viewer
   useEffect(() => {
-    if (viewerStoreIdx === null || paused || replyText.trim().length > 0) return;
+    setVideoProgress(0);
+    const vid = storyVideoRef.current;
+    const aud = storyAudioRef.current;
+    if (!activeStatus || activeStatus.mediaType !== 'video' || !vid) {
+      aud?.pause();
+      return;
+    }
+    const startSec = activeStatus.trimStartSec || 0;
+    try {
+      vid.currentTime = startSec;
+    } catch {
+      // ignore initial seek error before metadata
+    }
+    const baseVidVol =
+      typeof activeStatus.videoVolume === 'number' ? activeStatus.videoVolume : 1;
+    vid.muted = muted || baseVidVol <= 0.01;
+    vid.volume = Math.max(0, Math.min(1, baseVidVol));
+    if (!paused) {
+      vid.play().catch(() => {});
+    }
+
+    if (aud && activeStatus.audioUrl) {
+      const aOffset = activeStatus.audioStartSec || 0;
+      try {
+        aud.currentTime = aOffset % Math.max(1, aud.duration || 8);
+      } catch {
+        // ignore before metadata
+      }
+      const baseAudVol =
+        typeof activeStatus.audioVolume === 'number' ? activeStatus.audioVolume : 0.85;
+      aud.muted = muted || baseAudVol <= 0.01;
+      aud.volume = Math.max(0, Math.min(1, baseAudVol));
+      if (!paused) {
+        aud.play().catch(() => {});
+      }
+    }
+  }, [activeStatus?.id]);
+
+  // Keep pause/resume & mute state synced for video + audio stories
+  useEffect(() => {
+    const vid = storyVideoRef.current;
+    const aud = storyAudioRef.current;
+    if (!activeStatus || activeStatus.mediaType !== 'video') return;
+
+    const shouldPause = paused || replyText.trim().length > 0;
+    if (vid) {
+      const baseVidVol =
+        typeof activeStatus.videoVolume === 'number' ? activeStatus.videoVolume : 1;
+      vid.muted = muted || baseVidVol <= 0.01;
+      vid.volume = Math.max(0, Math.min(1, baseVidVol));
+      if (shouldPause) {
+        vid.pause();
+      } else {
+        vid.play().catch(() => {});
+      }
+    }
+    if (aud && activeStatus.audioUrl) {
+      const baseAudVol =
+        typeof activeStatus.audioVolume === 'number' ? activeStatus.audioVolume : 0.85;
+      aud.muted = muted || baseAudVol <= 0.01;
+      aud.volume = Math.max(0, Math.min(1, baseAudVol));
+      if (shouldPause) {
+        aud.pause();
+      } else {
+        aud.play().catch(() => {});
+      }
+    }
+  }, [paused, muted, replyText, activeStatus]);
+
+  // Auto-advance timer ONLY for non-video statuses (video stories advance cleanly when finished)
+  useEffect(() => {
+    if (
+      viewerStoreIdx === null ||
+      paused ||
+      replyText.trim().length > 0 ||
+      activeStatus?.mediaType === 'video'
+    ) {
+      return;
+    }
     const timer = setTimeout(() => {
       goNext();
     }, 5500);
     return () => clearTimeout(timer);
-  });
+  }, [viewerStoreIdx, paused, replyText, activeStatus?.mediaType, goNext]);
 
   const handleOpenStoreGroup = (idx: number) => {
     const group = groupedStores[idx];
@@ -163,7 +277,28 @@ export function StatusStoriesBar() {
     setViewerStoreIdx(idx);
     setViewerItemIdx(firstUnseenIdx >= 0 ? firstUnseenIdx : 0);
     setPaused(false);
+    setMuted(false);
     setReplyText('');
+  };
+
+  const resetCreatorState = () => {
+    setCreatorCaption('');
+    setCreatorMediaUrl('');
+    setCreatorPosterUrl('');
+    setCreatorProductId('');
+    setCreatorAudioUrl('');
+    setCreatorAudioTitle('');
+    setCreatorAudioVolume(0.85);
+    setCreatorVideoVolume(0.5);
+    setCreatorAudioStartSec(0);
+    setCreatorTrimStartSec(0);
+    setCreatorTrimEndSec(0);
+    setCreatorMediaType('video');
+  };
+
+  const handleOpenCreator = () => {
+    resetCreatorState();
+    setCreatorOpen(true);
   };
 
   const handleSendStatusReply = async (e: React.FormEvent) => {
@@ -183,44 +318,66 @@ export function StatusStoriesBar() {
       status: 'active' as const,
     };
     setSendingReply(true);
-    const msg = `Sobre tu estado ("${activeStatus.caption.slice(0, 60)}"): ${replyText.trim()}`;
+    const msg = `Sobre tu estado ("${(activeStatus.caption || 'Video corto').slice(0, 60)}"): ${replyText.trim()}`;
     setViewerStoreIdx(null);
     await openChatWithStore(targetStore, msg, linkedProduct);
     setReplyText('');
     setSendingReply(false);
   };
 
+  const handleStatusVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingMedia(true);
+    try {
+      const uploadedUrl = await uploadBlobToServer(file, file.name, file.type || 'video/mp4');
+      setCreatorMediaUrl(uploadedUrl);
+      setCreatorAudioUrl('');
+      setCreatorAudioTitle('');
+      setCreatorTrimStartSec(0);
+      setCreatorTrimEndSec(0);
+      const poster = await generateVideoPosterUrl(uploadedUrl);
+      if (poster) setCreatorPosterUrl(poster);
+      pushToast('success', 'Video corto cargado. Puedes agregar música o recortarlo antes de publicar.');
+    } catch (err: unknown) {
+      pushToast('error', err instanceof Error ? err.message : 'No se pudo subir el video corto.');
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
   const handleStatusImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setUploadingImg(true);
+    setUploadingMedia(true);
     try {
-      const reader = new FileReader();
-      reader.onload = async () => {
-        try {
-          const res = await fetch('/api/uploads', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              filename: file.name,
-              mimeType: file.type,
-              base64Data: String(reader.result),
-            }),
-          });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || 'Error subiendo imagen.');
-          setCreatorMediaUrl(data.url);
-          pushToast('success', 'Imagen cargada para tu estado.');
-        } catch (err) {
-          pushToast('error', err instanceof Error ? err.message : 'No se pudo subir la imagen.');
-        } finally {
-          setUploadingImg(false);
-        }
-      };
-      reader.readAsDataURL(file);
-    } catch {
-      setUploadingImg(false);
+      const uploadedUrl = await uploadBlobToServer(file, file.name, file.type || 'image/jpeg');
+      setCreatorMediaUrl(uploadedUrl);
+      pushToast('success', 'Imagen cargada para tu estado.');
+    } catch (err: unknown) {
+      pushToast('error', err instanceof Error ? err.message : 'No se pudo subir la imagen.');
+    } finally {
+      setUploadingMedia(false);
     }
+  };
+
+  const handleApplyVideoEdit = (edited: EditedVideoResult) => {
+    setCreatorMediaUrl(edited.videoUrl);
+    if (edited.posterUrl) setCreatorPosterUrl(edited.posterUrl);
+    setCreatorAudioUrl(edited.audioUrl || '');
+    setCreatorAudioTitle(edited.audioTitle || '');
+    setCreatorAudioVolume(edited.audioVolume);
+    setCreatorVideoVolume(edited.videoVolume);
+    setCreatorAudioStartSec(edited.audioStartSec);
+    setCreatorTrimStartSec(edited.trimStartSec);
+    setCreatorTrimEndSec(edited.trimEndSec);
+    setVideoEditorOpen(false);
+    pushToast(
+      'success',
+      edited.bakedIntoVideo
+        ? 'Video con música guardado en tu estado.'
+        : 'Edición y pista musical aplicadas a tu estado.'
+    );
   };
 
   const statusModeration = checkProhibitedContent([creatorCaption]);
@@ -236,17 +393,23 @@ export function StatusStoriesBar() {
     const ok = await createStoreStatus({
       storeId: creatorStoreId,
       mediaType: creatorMediaType,
-      mediaUrl: creatorMediaType === 'image' ? creatorMediaUrl : '',
+      mediaUrl: creatorMediaType === 'text' ? '' : creatorMediaUrl,
+      posterUrl: creatorMediaType === 'video' ? creatorPosterUrl : undefined,
       bgColor: creatorMediaType === 'text' ? creatorBgColor : '',
       caption: creatorCaption,
       productId: creatorProductId || undefined,
+      audioUrl: creatorMediaType === 'video' && creatorAudioUrl ? creatorAudioUrl : undefined,
+      audioTitle: creatorMediaType === 'video' && creatorAudioTitle ? creatorAudioTitle : undefined,
+      audioVolume: creatorMediaType === 'video' ? creatorAudioVolume : undefined,
+      videoVolume: creatorMediaType === 'video' ? creatorVideoVolume : undefined,
+      audioStartSec: creatorMediaType === 'video' ? creatorAudioStartSec : undefined,
+      trimStartSec: creatorMediaType === 'video' && creatorTrimStartSec > 0 ? creatorTrimStartSec : undefined,
+      trimEndSec: creatorMediaType === 'video' && creatorTrimEndSec > 0 ? creatorTrimEndSec : undefined,
     });
     setSubmittingStatus(false);
     if (ok) {
       setCreatorOpen(false);
-      setCreatorCaption('');
-      setCreatorMediaUrl('');
-      setCreatorProductId('');
+      resetCreatorState();
     }
   };
 
@@ -268,11 +431,11 @@ export function StatusStoriesBar() {
           {canCreateStatus && (
             <button
               type="button"
-              onClick={() => setCreatorOpen(true)}
+              onClick={handleOpenCreator}
               className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Publicar estado</span>
+              <span>Subir estado (video)</span>
             </button>
           )}
         </div>
@@ -281,7 +444,7 @@ export function StatusStoriesBar() {
           {canCreateStatus && (
             <button
               type="button"
-              onClick={() => setCreatorOpen(true)}
+              onClick={handleOpenCreator}
               className="flex flex-col items-center gap-1.5 w-[72px] shrink-0 cursor-pointer group"
             >
               <div className="relative w-16 h-16 rounded-full p-0.5 border-2 border-dashed border-teal-600/60 dark:border-teal-400/60 flex items-center justify-center bg-teal-50/70 dark:bg-teal-950/30 group-hover:scale-105 transition-transform">
@@ -293,7 +456,7 @@ export function StatusStoriesBar() {
                     className="w-full h-full rounded-full object-cover opacity-85"
                   />
                 ) : (
-                  <Plus className="w-6 h-6 text-teal-700 dark:text-teal-400" />
+                  <Film className="w-6 h-6 text-teal-700 dark:text-teal-400" />
                 )}
                 <span className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-teal-700 text-white border-2 border-white dark:border-[#16181A] flex items-center justify-center shadow-xs">
                   <Plus className="w-3.5 h-3.5" />
@@ -358,8 +521,42 @@ export function StatusStoriesBar() {
             onClick={(e) => e.stopPropagation()}
             className="relative w-full h-full sm:h-[88vh] sm:max-w-[430px] sm:rounded-3xl overflow-hidden bg-zinc-950 flex flex-col justify-between shadow-2xl border border-white/10"
           >
-            {/* Background Media or WhatsApp Text Status */}
-            {activeStatus.mediaType === 'image' && safeUrl(activeStatus.mediaUrl) ? (
+            {/* Background Video, Image or WhatsApp Text Status */}
+            {activeStatus.mediaType === 'video' && safeUrl(activeStatus.mediaUrl) ? (
+              <video
+                key={activeStatus.id}
+                ref={storyVideoRef}
+                src={safeUrl(activeStatus.mediaUrl)}
+                poster={safeUrl(activeStatus.posterUrl)}
+                autoPlay
+                playsInline
+                muted={muted || (typeof activeStatus.videoVolume === 'number' && activeStatus.videoVolume <= 0.01)}
+                onLoadedMetadata={(e) => {
+                  const vid = e.currentTarget;
+                  const start = activeStatus.trimStartSec || 0;
+                  if (start > 0 && start < vid.duration) {
+                    vid.currentTime = start;
+                  }
+                  if (!paused) vid.play().catch(() => {});
+                }}
+                onTimeUpdate={(e) => {
+                  const vid = e.currentTarget;
+                  const start = activeStatus.trimStartSec || 0;
+                  const end =
+                    activeStatus.trimEndSec && activeStatus.trimEndSec > start
+                      ? Math.min(activeStatus.trimEndSec, vid.duration || activeStatus.trimEndSec)
+                      : vid.duration || 15;
+                  const dur = Math.max(0.5, end - start);
+                  const pct = Math.min(100, Math.max(0, ((vid.currentTime - start) / dur) * 100));
+                  setVideoProgress(pct);
+                  if (vid.currentTime >= end) {
+                    goNext();
+                  }
+                }}
+                onEnded={goNext}
+                className="absolute inset-0 w-full h-full object-cover"
+              />
+            ) : activeStatus.mediaType === 'image' && safeUrl(activeStatus.mediaUrl) ? (
               <img
                 src={safeUrl(activeStatus.mediaUrl)}
                 alt={activeStatus.caption || activeGroup.storeName}
@@ -375,6 +572,30 @@ export function StatusStoriesBar() {
                   {activeStatus.caption}
                 </p>
               </div>
+            )}
+
+            {activeStatus.mediaType === 'video' && safeUrl(activeStatus.audioUrl) && (
+              <audio
+                key={`aud-${activeStatus.id}`}
+                ref={storyAudioRef}
+                src={safeUrl(activeStatus.audioUrl)}
+                loop
+                autoPlay
+                muted={muted}
+                onLoadedMetadata={(e) => {
+                  const aud = e.currentTarget;
+                  const offset = activeStatus.audioStartSec || 0;
+                  if (offset > 0 && aud.duration > 0) {
+                    aud.currentTime = offset % aud.duration;
+                  }
+                  const vol =
+                    typeof activeStatus.audioVolume === 'number' ? activeStatus.audioVolume : 0.85;
+                  aud.volume = Math.max(0, Math.min(1, vol));
+                  if (!paused && replyText.trim().length === 0) {
+                    aud.play().catch(() => {});
+                  }
+                }}
+              />
             )}
 
             {/* Measured contrast scrims */}
@@ -398,19 +619,24 @@ export function StatusStoriesBar() {
             {/* Top Progress Bars & Store Header */}
             <div className="relative z-20 p-3.5 space-y-3">
               <div className="flex items-center gap-1">
-                {activeGroup.statuses.map((st, idx) => (
-                  <div key={st.id} className="h-1 flex-1 rounded-full bg-white/30 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full bg-white transition-all ${
-                        idx < viewerItemIdx
-                          ? 'w-full'
-                          : idx === viewerItemIdx
-                          ? 'w-full opacity-95'
-                          : 'w-0'
-                      }`}
-                    />
-                  </div>
-                ))}
+                {activeGroup.statuses.map((st, idx) => {
+                  const fillWidth =
+                    idx < viewerItemIdx
+                      ? '100%'
+                      : idx === viewerItemIdx
+                      ? st.mediaType === 'video'
+                        ? `${Math.max(4, videoProgress)}%`
+                        : '100%'
+                      : '0%';
+                  return (
+                    <div key={st.id} className="h-1 flex-1 rounded-full bg-white/30 overflow-hidden">
+                      <div
+                        style={{ width: fillWidth }}
+                        className="h-full rounded-full bg-white transition-all duration-150"
+                      />
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="flex items-center justify-between gap-2 text-white">
@@ -438,12 +664,23 @@ export function StatusStoriesBar() {
                   <div className="min-w-0">
                     <p className="text-sm font-semibold truncate">{activeGroup.storeName}</p>
                     <p className="text-[11px] text-zinc-300 truncate">
-                      Estado activo · {viewerItemIdx + 1} de {activeGroup.statuses.length}
+                      {activeStatus.mediaType === 'video' ? 'Video corto' : 'Estado activo'} · {viewerItemIdx + 1} de{' '}
+                      {activeGroup.statuses.length}
                     </p>
                   </div>
                 </button>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {activeStatus.mediaType === 'video' && (
+                    <button
+                      type="button"
+                      aria-label={muted ? 'Activar audio' : 'Silenciar'}
+                      onClick={() => setMuted((m) => !m)}
+                      className="w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 flex items-center justify-center cursor-pointer"
+                    >
+                      {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                    </button>
+                  )}
                   <button
                     type="button"
                     aria-label={paused ? 'Reanudar' : 'Pausar'}
@@ -495,13 +732,23 @@ export function StatusStoriesBar() {
               <ChevronRight className="w-5 h-5" />
             </button>
 
-            {/* Bottom Caption, Linked Product & WhatsApp/Chat Reply */}
+            {/* Bottom Caption, Music Pill, Linked Product & WhatsApp/Chat Reply */}
             <div className="relative z-20 p-4 space-y-3 text-white">
-              {activeStatus.mediaType === 'image' && activeStatus.caption && (
-                <p className="text-sm font-medium leading-relaxed text-center px-2">
-                  {activeStatus.caption}
-                </p>
+              {activeStatus.audioTitle && (
+                <div className="flex justify-center">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/20 text-[11px] font-medium text-teal-200">
+                    <Music className="w-3 h-3" />
+                    <span>{activeStatus.audioTitle}</span>
+                  </span>
+                </div>
               )}
+
+              {(activeStatus.mediaType === 'image' || activeStatus.mediaType === 'video') &&
+                activeStatus.caption && (
+                  <p className="text-sm font-medium leading-relaxed text-center px-2">
+                    {activeStatus.caption}
+                  </p>
+                )}
 
               {linkedProduct && (
                 <button
@@ -579,20 +826,20 @@ export function StatusStoriesBar() {
         </div>
       )}
 
-      {/* Create WhatsApp-Style Status Modal for Sellers */}
+      {/* Create Status Modal for Sellers (Short Video first + Music Editor) */}
       {creatorOpen && (
         <div
-          className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-xs overflow-y-auto flex items-center justify-center p-4"
           onClick={() => setCreatorOpen(false)}
         >
           <form
             onSubmit={handleCreateStatus}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 space-y-4 shadow-2xl"
+            className="w-full max-w-md bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 space-y-4 shadow-2xl my-4"
           >
             <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-3">
               <h3 className="font-display text-lg font-bold text-zinc-900 dark:text-zinc-100">
-                Publicar estado (24h)
+                Publicar estado · Video corto (24h)
               </h3>
               <button
                 type="button"
@@ -634,39 +881,118 @@ export function StatusStoriesBar() {
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
-                onClick={() => setCreatorMediaType('image')}
-                className={`flex items-center justify-center gap-2 py-2.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                onClick={() => {
+                  setCreatorMediaType('video');
+                  setCreatorMediaUrl('');
+                }}
+                className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                  creatorMediaType === 'video'
+                    ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300'
+                    : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
+                }`}
+              >
+                <Film className="w-4 h-4" />
+                <span>Video corto</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatorMediaType('image');
+                  setCreatorMediaUrl('');
+                }}
+                className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl border text-xs font-semibold cursor-pointer ${
                   creatorMediaType === 'image'
                     ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300'
                     : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
                 }`}
               >
                 <ImageIcon className="w-4 h-4" />
-                <span>Foto + texto</span>
+                <span>Foto</span>
               </button>
               <button
                 type="button"
                 onClick={() => setCreatorMediaType('text')}
-                className={`flex items-center justify-center gap-2 py-2.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl border text-xs font-semibold cursor-pointer ${
                   creatorMediaType === 'text'
                     ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300'
                     : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
                 }`}
               >
                 <Type className="w-4 h-4" />
-                <span>Estado de texto</span>
+                <span>Texto</span>
               </button>
             </div>
 
-            {creatorMediaType === 'image' ? (
+            {creatorMediaType === 'video' ? (
               <div className="space-y-2.5">
                 <label className="flex items-center justify-center gap-2 p-4 rounded-xl border-2 border-dashed border-zinc-300 dark:border-zinc-700 cursor-pointer hover:border-teal-600">
                   <Upload className="w-4 h-4 text-teal-700" />
                   <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    {uploadingImg ? 'Subiendo foto...' : creatorMediaUrl ? 'Foto cargada (cambiar)' : 'Subir foto desde tu galería'}
+                    {uploadingMedia
+                      ? 'Subiendo video corto...'
+                      : creatorMediaUrl
+                      ? 'Video corto cargado (cambiar video)'
+                      : 'Subir video corto MP4 / WEBM / MOV'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="video/mp4,video/webm,video/quicktime"
+                    onChange={handleStatusVideoUpload}
+                    className="hidden"
+                  />
+                </label>
+
+                {creatorMediaUrl && (
+                  <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-3 space-y-2.5">
+                    <div className="flex items-center gap-3">
+                      <video
+                        src={safeUrl(creatorMediaUrl)}
+                        muted
+                        playsInline
+                        controls
+                        className="w-20 h-28 rounded-lg object-cover bg-black shrink-0"
+                      />
+                      <div className="flex-1 min-w-0 space-y-2">
+                        <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                          Tu video corto está listo
+                        </p>
+                        {creatorAudioTitle ? (
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 text-[11px] font-semibold text-teal-800 dark:text-teal-300">
+                            <Music className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{creatorAudioTitle}</span>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                            Puedes recortarlo y agregarle música de fondo antes de publicarlo.
+                          </p>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setVideoEditorOpen(true)}
+                          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          <Scissors className="w-3.5 h-3.5" />
+                          <Music className="w-3.5 h-3.5" />
+                          <span>{creatorAudioTitle ? 'Editar video / cambiar música' : 'Editar video y agregar música'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : creatorMediaType === 'image' ? (
+              <div className="space-y-2.5">
+                <label className="flex items-center justify-center gap-2 p-4 rounded-xl border-2 border-dashed border-zinc-300 dark:border-zinc-700 cursor-pointer hover:border-teal-600">
+                  <Upload className="w-4 h-4 text-teal-700" />
+                  <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    {uploadingMedia
+                      ? 'Subiendo foto...'
+                      : creatorMediaUrl
+                      ? 'Foto cargada (cambiar)'
+                      : 'Subir foto desde tu galería'}
                   </span>
                   <input type="file" accept="image/*" onChange={handleStatusImageUpload} className="hidden" />
                 </label>
@@ -719,15 +1045,17 @@ export function StatusStoriesBar() {
 
             <div>
               <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
-                Mensaje o descripción del estado
+                {creatorMediaType === 'text'
+                  ? 'Mensaje del estado'
+                  : 'Descripción corta (opcional)'}
               </label>
               <textarea
-                rows={3}
+                rows={2}
                 maxLength={280}
-                required
+                required={creatorMediaType === 'text'}
                 value={creatorCaption}
                 onChange={(e) => setCreatorCaption(e.target.value)}
-                placeholder="Ej. Hoy tenemos envío gratis en la GAM o descuento especial..."
+                placeholder="Ej. Nuevo ingreso disponible hoy con envío a todo el país..."
                 className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-sm resize-none"
               />
             </div>
@@ -762,7 +1090,11 @@ export function StatusStoriesBar() {
               </button>
               <button
                 type="submit"
-                disabled={submittingStatus || uploadingImg}
+                disabled={
+                  submittingStatus ||
+                  uploadingMedia ||
+                  (creatorMediaType !== 'text' && !creatorMediaUrl)
+                }
                 className="px-5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
               >
                 {submittingStatus ? 'Publicando...' : 'Publicar estado'}
@@ -771,6 +1103,21 @@ export function StatusStoriesBar() {
           </form>
         </div>
       )}
+
+      <VideoMusicEditor
+        open={videoEditorOpen && Boolean(creatorMediaUrl)}
+        sourceVideoUrl={creatorMediaUrl}
+        maxDurationSec={30}
+        initialAudioUrl={creatorAudioUrl}
+        initialAudioTitle={creatorAudioTitle}
+        initialAudioVolume={creatorAudioVolume}
+        initialVideoVolume={creatorVideoVolume}
+        initialAudioStartSec={creatorAudioStartSec}
+        initialTrimStartSec={creatorTrimStartSec}
+        initialTrimEndSec={creatorTrimEndSec}
+        onClose={() => setVideoEditorOpen(false)}
+        onApply={handleApplyVideoEdit}
+      />
     </>
   );
 }

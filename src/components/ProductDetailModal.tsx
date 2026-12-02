@@ -113,7 +113,12 @@ export function ProductDetailModal() {
     }
   };
 
-  const imagesCount = selectedProduct.images?.length || 0;
+  const rawImages =
+    selectedProduct.images && selectedProduct.images.length > 0
+      ? selectedProduct.images
+      : [(selectedProduct as any).image, (selectedProduct as any).imageUrl].filter(Boolean);
+  const images = rawImages.length > 0 ? rawImages : [];
+  const imagesCount = images.length;
 
   return (
     <div
@@ -188,7 +193,7 @@ export function ProductDetailModal() {
               className="relative aspect-[4/3] rounded-xl overflow-hidden bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 select-none touch-pan-y"
             >
               <img
-                src={safeUrl(selectedProduct.images[activeImgIdx] || selectedProduct.images[0])}
+                src={safeUrl(images[activeImgIdx] || images[0])}
                 alt={selectedProduct.name}
                 draggable={false}
                 referrerPolicy="no-referrer"
@@ -216,9 +221,9 @@ export function ProductDetailModal() {
               )}
             </div>
 
-            {selectedProduct.images.length > 1 && (
+            {images.length > 1 && (
               <div className="flex items-center gap-2 overflow-x-auto">
-                {selectedProduct.images.map((img, i) => (
+                {images.map((img, i) => (
                   <button
                     key={i}
                     type="button"

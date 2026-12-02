@@ -16,6 +16,7 @@ import {
   Plus,
   Search,
   ShoppingCart,
+  Sparkles,
   Store as StoreIcon,
   Trash2,
   TrendingUp,
@@ -23,9 +24,10 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import { useRegisterBackHandler, useStore } from '../context/StoreContext';
 import type { OrderStatus, SellerAgendaItem, SellerContact, Store } from '../types';
 import { SELLER_PRODUCT_TYPES } from '../data/defaults';
+import { AiCreatorChat, type StoreCreatorDraft } from './AiCreatorChat';
 import {
   buildWhatsAppUrl,
   formatDateCR,
@@ -121,6 +123,7 @@ export function SellerAdminPanel() {
   const [sinpeName, setSinpeName] = useState('');
   const [bankAccount, setBankAccount] = useState('');
   const [accentColor, setAccentColor] = useState('#0F766E');
+  const [panelStoreMode, setPanelStoreMode] = useState<'ai' | 'form'>('ai');
 
   // Contacts CRM UI State
   const [contactFilter, setContactFilter] = useState<'all' | 'real' | 'potential'>('all');
@@ -132,6 +135,10 @@ export function SellerAdminPanel() {
   const [agendaFilter, setAgendaFilter] = useState<'pending' | 'completed' | 'all'>('pending');
   const [agendaDraft, setAgendaDraft] = useState<AgendaDraft | null>(null);
   const [savingAgenda, setSavingAgenda] = useState(false);
+
+  useRegisterBackHandler(Boolean(selectedPanelStoreId), () => setSelectedPanelStoreId(null), 'subview');
+  useRegisterBackHandler(Boolean(contactDraft), () => setContactDraft(null), 'modal');
+  useRegisterBackHandler(Boolean(agendaDraft), () => setAgendaDraft(null), 'modal');
 
   const availableStores = useMemo<Store[]>(() => {
     if (isAdmin) {
@@ -594,17 +601,71 @@ export function SellerAdminPanel() {
   // First-time seller store creation if user owns no stores and is not admin
   if (availableStores.length === 0) {
     return (
-      <main className="max-w-xl mx-auto px-4 py-10">
-        <div className="p-6 sm:p-8 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 space-y-6">
-          <div className="space-y-1">
-            <h1 className="font-display text-2xl font-bold text-zinc-900 dark:text-zinc-100">
-              Crea tu tienda primero
-            </h1>
-            <p className="text-sm text-zinc-500 dark:text-zinc-400">
-              Una vez creada tu tienda podrás ver aquí sus estadísticas, historial de ventas, contactos y agenda de clientes.
-            </p>
+      <main className="max-w-2xl mx-auto px-4 py-8">
+        <div className="rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 overflow-hidden shadow-sm">
+          <div className="px-6 py-5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3">
+            <div className="space-y-1">
+              <h1 className="font-display text-xl sm:text-2xl font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+                {panelStoreMode === 'ai' && <Sparkles className="w-5 h-5 text-teal-600" />}
+                <span>
+                  {panelStoreMode === 'ai' ? 'Crea tu tienda con ayuda de la IA' : 'Crea tu tienda primero'}
+                </span>
+              </h1>
+              <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400">
+                Una vez creada tu tienda podrás ver aquí sus estadísticas, historial de ventas, contactos y agenda de clientes.
+              </p>
+            </div>
+            {panelStoreMode === 'form' && (
+              <button
+                type="button"
+                onClick={() => setPanelStoreMode('ai')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-teal-700/30 text-teal-700 dark:text-teal-400 text-xs font-semibold hover:bg-teal-50 dark:hover:bg-teal-950/30 shrink-0 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Asistente IA</span>
+              </button>
+            )}
           </div>
 
+          {panelStoreMode === 'ai' ? (
+            <div className="h-[540px] flex flex-col">
+              <AiCreatorChat
+                flow="store"
+                defaultEmail={user.email || ''}
+                onSwitchToForm={(raw) => {
+                  const draft = raw as StoreCreatorDraft;
+                  setStoreName(draft.name || '');
+                  setStoreDesc(draft.description || '');
+                  if (draft.nicheCategory) setNicheCategory(draft.nicheCategory);
+                  setWhatsapp(draft.whatsapp || '');
+                  setPhysicalAddress(draft.physicalAddress || '');
+                  setDeliveryEnabled(draft.deliveryEnabled ?? true);
+                  setSinpePhone(draft.sinpePhone || draft.whatsapp || '');
+                  setSinpeName(draft.sinpeName || draft.name || '');
+                  setAccentColor(draft.accentColor || '#0F766E');
+                  setPanelStoreMode('form');
+                }}
+                onSaveStore={async (draft) => {
+                  const newId = await createSellerStore({
+                    name: draft.name.trim(),
+                    description: draft.description.trim() || 'Tienda en Kora Mercado',
+                    nicheCategory: draft.nicheCategory.trim() || nicheCategory,
+                    whatsapp: (draft.whatsapp || draft.sinpePhone).trim(),
+                    contactEmail: contactEmail || user.email || '',
+                    physicalAddress: draft.physicalAddress.trim(),
+                    deliveryEnabled: draft.deliveryEnabled,
+                    sinpePhone: (draft.sinpePhone || draft.whatsapp).trim(),
+                    sinpeName: (draft.sinpeName || draft.name).trim(),
+                    bankAccount,
+                    accentColor: draft.accentColor || '#0F766E',
+                  });
+                  if (newId) {
+                    setSelectedPanelStoreId(newId);
+                  }
+                }}
+              />
+            </div>
+          ) : (
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -626,7 +687,7 @@ export function SellerAdminPanel() {
                 setSelectedPanelStoreId(newId);
               }
             }}
-            className="space-y-4"
+            className="p-6 sm:p-8 space-y-4"
           >
             <div>
               <label className="block text-xs font-semibold mb-1">Tipo de productos o servicios</label>
@@ -762,6 +823,7 @@ export function SellerAdminPanel() {
               Crear mi tienda
             </button>
           </form>
+          )}
         </div>
       </main>
     );

@@ -166,26 +166,26 @@ export const DEFAULT_AD_SETTINGS: Omit<AdSettings, 'updatedAt'> = {
   plans: [
     {
       id: 'boost-7d',
-      name: 'Impulso Local (7 días)',
-      description: 'Anuncio patrocinado en los espacios del muro y prioridad en búsquedas por 7 días.',
+      name: 'Plan 1 · Banner Semanal (7 días)',
+      description: 'Banner pequeño del artículo o la tienda cada 30 artículos durante 1 semana (7 días).',
       durationDays: 7,
       priceCrc: 5000,
-      placement: 'wall',
+      placement: 'banner',
       priorityWeight: 1,
     },
     {
       id: 'spotlight-15d',
-      name: 'Portada Estelar (15 días)',
-      description: 'Aparición rotativa en el carrusel principal + banners del muro + etiqueta Patrocinado.',
+      name: 'Plan 2 · Publicación + Banner (15 días)',
+      description: 'Publicación normal del artículo o la tienda cada 20 artículos + banner pequeño cada 30 artículos durante 15 días.',
       durationDays: 15,
       priceCrc: 12000,
-      placement: 'both',
+      placement: 'wall',
       priorityWeight: 2,
     },
     {
       id: 'mega-30d',
-      name: 'Dominio Total (30 días)',
-      description: 'Máxima exposición durante 1 mes: carrusel de portada, muro cada 20 artículos y prioridad #1.',
+      name: 'Plan 3 · Encabezados + Carrusel + Muro (30 días)',
+      description: 'Presencia en encabezados, carrusel principal, publicación cada 20 artículos y banner cada 30 artículos durante 30 días.',
       durationDays: 30,
       priceCrc: 22000,
       placement: 'both',
@@ -193,6 +193,48 @@ export const DEFAULT_AD_SETTINGS: Omit<AdSettings, 'updatedAt'> = {
     },
   ],
 };
+
+export function normalizeAdSettings(raw?: Partial<AdSettings> | null): AdSettings {
+  const existingPlans = Array.isArray(raw?.plans) ? raw.plans : [];
+  const normalizedPlans = DEFAULT_AD_SETTINGS.plans.map((def, idx) => {
+    const match = existingPlans.find((p) => p && p.id === def.id) || existingPlans[idx];
+    const parsedPrice =
+      typeof match?.priceCrc === 'number' && Number.isFinite(match.priceCrc) && match.priceCrc >= 0
+        ? match.priceCrc
+        : def.priceCrc;
+    const parsedDays =
+      typeof match?.durationDays === 'number' && Number.isFinite(match.durationDays) && match.durationDays >= 1
+        ? Math.min(365, Math.floor(match.durationDays))
+        : def.durationDays;
+
+    return {
+      id: def.id,
+      name: def.name,
+      description: def.description,
+      placement: def.placement,
+      priorityWeight: def.priorityWeight,
+      priceCrc: parsedPrice,
+      durationDays: parsedDays,
+    };
+  });
+
+  return {
+    developerSinpePhone:
+      typeof raw?.developerSinpePhone === 'string' && raw.developerSinpePhone.trim()
+        ? raw.developerSinpePhone
+        : DEFAULT_AD_SETTINGS.developerSinpePhone,
+    developerSinpeName:
+      typeof raw?.developerSinpeName === 'string' && raw.developerSinpeName.trim()
+        ? raw.developerSinpeName
+        : DEFAULT_AD_SETTINGS.developerSinpeName,
+    developerBankAccount:
+      typeof raw?.developerBankAccount === 'string'
+        ? raw.developerBankAccount
+        : DEFAULT_AD_SETTINGS.developerBankAccount,
+    plans: normalizedPlans,
+    updatedAt: raw?.updatedAt,
+  };
+}
 
 // Empty exports kept only to preserve module shape cleanly without any test/demo listings
 export const STARTER_PRODUCTS: Array<Omit<Product, 'createdAt' | 'updatedAt'>> = [];

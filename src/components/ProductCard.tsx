@@ -13,13 +13,15 @@ import {
 } from 'lucide-react';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
-import { useStore } from '../context/StoreContext';
+import { useRegisterBackHandler, useStore } from '../context/StoreContext';
 import type { Product, SocialComment } from '../types';
 import { buildWhatsAppUrl, formatPrice, PRODUCT_CONDITION_LABELS, safeUrl } from '../utils/format';
 
 interface ProductCardProps {
   product: Product;
   layout?: 'grid' | 'feed';
+  sponsoredLabel?: string;
+  onSponsoredClick?: () => void;
 }
 
 function getTimeMs(val: unknown): number {
@@ -31,7 +33,12 @@ function getTimeMs(val: unknown): number {
   return 0;
 }
 
-export const ProductCard = React.memo(function ProductCard({ product, layout = 'grid' }: ProductCardProps) {
+export const ProductCard = React.memo(function ProductCard({
+  product,
+  layout = 'grid',
+  sponsoredLabel,
+  onSponsoredClick,
+}: ProductCardProps) {
   const {
     stores,
     currency,
@@ -53,12 +60,13 @@ export const ProductCard = React.memo(function ProductCard({ product, layout = '
   } = useStore();
 
   const [imgIdx, setImgIdx] = useState(0);
-  const [imgError, setImgError] = useState(false);
   const [heartBurst, setHeartBurst] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [submittingComment, setSubmittingComment] = useState(false);
   const [liveComments, setLiveComments] = useState<SocialComment[]>([]);
+
+  useRegisterBackHandler(commentsOpen, () => setCommentsOpen(false), 'modal');
 
   const touchStartXRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
@@ -71,7 +79,6 @@ export const ProductCard = React.memo(function ProductCard({ product, layout = '
 
   useEffect(() => {
     setImgIdx((prev) => (prev === 0 ? prev : 0));
-    setImgError((prev) => (prev ? false : prev));
     setCommentsOpen(false);
     setCommentText('');
   }, [product.id]);
@@ -125,9 +132,13 @@ export const ProductCard = React.memo(function ProductCard({ product, layout = '
     ? Math.round(((product.price - product.salePrice!) / product.price) * 100)
     : 0;
   const outOfStock = product.stock <= 0;
-  const isSponsored = (boostedStorePriority.get(product.storeId) || 0) > 0;
+  const isSponsored = Boolean(sponsoredLabel) || (boostedStorePriority.get(product.storeId) || 0) > 0;
 
-  const images = product.images && product.images.length > 0 ? product.images : [];
+  const rawImages =
+    product.images && product.images.length > 0
+      ? product.images
+      : [(product as any).image, (product as any).imageUrl].filter(Boolean);
+  const images = rawImages.length > 0 ? rawImages : [];
   const safeImgIdx = images.length > 0 ? imgIdx % images.length : 0;
   const currentImage = safeUrl(images[safeImgIdx] || images[0]);
 
@@ -141,14 +152,12 @@ export const ProductCard = React.memo(function ProductCard({ product, layout = '
   const nextImage = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     if (images.length <= 1) return;
-    setImgError(false);
     setImgIdx((prev) => (prev + 1) % images.length);
   };
 
   const prevImage = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     if (images.length <= 1) return;
-    setImgError(false);
     setImgIdx((prev) => (prev - 1 + images.length) % images.length);
   };
 
@@ -226,6 +235,7 @@ export const ProductCard = React.memo(function ProductCard({ product, layout = '
     }
 
     if (layout !== 'feed') {
+      onSponsoredClick?.();
       setSelectedProduct(product);
       return;
     }
@@ -244,6 +254,7 @@ export const ProductCard = React.memo(function ProductCard({ product, layout = '
     } else {
       lastTapRef.current = now;
       singleTapTimerRef.current = setTimeout(() => {
+        onSponsoredClick?.();
         setSelectedProduct(product);
         singleTapTimerRef.current = null;
       }, 260);
@@ -308,7 +319,11 @@ export const ProductCard = React.memo(function ProductCard({ product, layout = '
                 {store?.name || product.category}
               </p>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                {isSponsored ? 'Patrocinado · ' : ''}
+                {isSponsored ? (
+                  <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                    {sponsoredLabel || 'Patrocinado'} ·{' '}
+                  </span>
+                ) : null}
                 {store?.physicalAddress ? store.physicalAddress.split(',')[0].trim() : product.category}
                 {' · '}
                 {PRODUCT_CONDITION_LABELS[product.condition || 'nuevo']}
@@ -342,14 +357,13 @@ export const ProductCard = React.memo(function ProductCard({ product, layout = '
         onPointerUp={handlePointerUp}
         className={`relative ${isFeed ? 'aspect-[4/5] sm:aspect-[4/3]' : 'aspect-[4/3]'} bg-zinc-100 dark:bg-zinc-900 overflow-hidden cursor-pointer select-none touch-pan-y`}
       >
-        {currentImage && !imgError ? (
+        {currentImage ? (
           <img
             src={currentImage}
             alt={product.name}
             draggable={false}
             decoding="async"
             referrerPolicy="no-referrer"
-            onError={() => setImgError(true)}
             className="w-full h-full object-cover"
           />
         ) : (
@@ -400,7 +414,6 @@ export const ProductCard = React.memo(function ProductCard({ product, layout = '
                   aria-label={`Ver foto ${i + 1}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setImgError(false);
                     setImgIdx(i);
                   }}
                   className={`h-1.5 rounded-full transition-all cursor-pointer ${
@@ -462,7 +475,6 @@ export const ProductCard = React.memo(function ProductCard({ product, layout = '
               type="button"
               aria-label={`Miniatura ${i + 1} de ${product.name}`}
               onClick={() => {
-                setImgError(false);
                 setImgIdx(i);
               }}
               className={`${isFeed ? 'w-11 h-11 rounded-lg' : 'w-8 h-8 sm:w-11 sm:h-11 rounded-md sm:rounded-lg'} overflow-hidden border-2 shrink-0 transition-opacity cursor-pointer ${

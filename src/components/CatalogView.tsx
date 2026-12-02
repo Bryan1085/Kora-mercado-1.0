@@ -9,8 +9,9 @@ import {
   Store as StoreIcon,
   Trash2,
 } from 'lucide-react';
-import { useStore } from '../context/StoreContext';
+import { useRegisterBackHandler, useStore } from '../context/StoreContext';
 import type { Product, Store } from '../types';
+import { buildWhatsAppUrl, safeUrl } from '../utils/format';
 import { ProductCard } from './ProductCard';
 import { ProductEditorModal } from './ProductEditorModal';
 import { StoreEditorModal } from './StoreEditorModal';
@@ -34,6 +35,10 @@ export function CatalogView() {
     saveProduct,
     deleteProduct,
     deleteStore,
+    activeStoreAds,
+    trackAdMetric,
+    setSelectedProduct,
+    setAdModalOpen,
   } = useStore();
 
   const [activeOwnedStoreId, setActiveOwnedStoreId] = useState<string | null>(null);
@@ -47,6 +52,15 @@ export function CatalogView() {
   const [editingProd, setEditingProd] = useState<Partial<Product> | null>(null);
   const [deletingProd, setDeletingProd] = useState<Product | null>(null);
   const [deletingProdLoading, setDeletingProdLoading] = useState(false);
+
+  useRegisterBackHandler(
+    storeModalState.open,
+    () => setStoreModalState({ open: false, store: null }),
+    'modal'
+  );
+  useRegisterBackHandler(Boolean(editingProd), () => setEditingProd(null), 'modal');
+  useRegisterBackHandler(Boolean(deletingStore), () => setDeletingStore(null), 'modal');
+  useRegisterBackHandler(Boolean(deletingProd), () => setDeletingProd(null), 'modal');
 
   const isPublicStoreMode = activeView === 'store' && Boolean(selectedStoreId);
 
@@ -178,8 +192,77 @@ export function CatalogView() {
       );
     }
 
+    const headerAds = activeStoreAds.filter((ad) => ad.placement === 'hero' || ad.placement === 'both');
+    const publicationAds = activeStoreAds.filter((ad) => ad.placement === 'wall' || ad.placement === 'both');
+    const smallBannerAds = activeStoreAds.filter(
+      (ad) => ad.placement === 'banner' || ad.placement === 'wall' || ad.placement === 'both'
+    );
+    const activeHeaderAd = headerAds[0] || null;
+
+    const getExternalAdHref = (ad: (typeof activeStoreAds)[number]) => {
+      if (ad.storeId !== 'app-promo') return '';
+      const direct = safeUrl(ad.targetUrl);
+      if (direct) return direct;
+      return buildWhatsAppUrl(ad.contactWhatsapp, `Hola, vi tu anuncio "${ad.title || ''}" en Kora Mercado.`);
+    };
+
+    const handleOpenAd = (ad: (typeof activeStoreAds)[number]) => {
+      trackAdMetric(ad.id, 'clicksCount');
+      if (ad.storeId === 'app-promo') {
+        setAdModalOpen(true);
+        return;
+      }
+      if (ad.productId) {
+        const linked = products.find((p) => p.id === ad.productId);
+        if (linked) {
+          setSelectedProduct(linked);
+          return;
+        }
+      }
+      setSelectedStoreId(ad.storeId);
+      setActiveView('store');
+    };
+
     return (
       <main className="max-w-[1380px] mx-auto px-4 sm:px-6 py-8 space-y-6">
+        {activeHeaderAd && (
+          <section className="px-3.5 py-2.5 sm:px-5 sm:py-3 rounded-2xl bg-gradient-to-r from-zinc-950 via-teal-950 to-amber-950 text-white border border-amber-500/35 shadow-sm flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <img
+                src={safeUrl(activeHeaderAd.imageUrl)}
+                alt={activeHeaderAd.title}
+                referrerPolicy="no-referrer"
+                className="w-10 h-10 rounded-xl object-cover border border-white/20 shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold text-amber-300 uppercase tracking-wider truncate">
+                  Encabezado patrocinado · {activeHeaderAd.storeName}
+                </p>
+                <p className="text-xs sm:text-sm font-bold truncate">{activeHeaderAd.title}</p>
+              </div>
+            </div>
+            {getExternalAdHref(activeHeaderAd) ? (
+              <a
+                href={getExternalAdHref(activeHeaderAd)}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => trackAdMetric(activeHeaderAd.id, 'clicksCount')}
+                className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                {activeHeaderAd.ctaLabel || 'Ver'}
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => handleOpenAd(activeHeaderAd)}
+                className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {activeHeaderAd.ctaLabel || 'Visitar'}
+              </button>
+            )}
+          </section>
+        )}
+
         <section className="p-6 rounded-2xl bg-white dark:bg-[#16181A] border border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
@@ -269,9 +352,56 @@ export function CatalogView() {
                 : 'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5 lg:gap-6'
             }
           >
-            {publicStoreProducts.map((p) => (
-              <ProductCard key={p.id} product={p} layout={wallLayout} />
-            ))}
+            {publicStoreProducts.map((p, idx) => {
+              const count = idx + 1;
+              const pubAd =
+                count % 20 === 0 && publicationAds.length > 0
+                  ? publicationAds[Math.floor(idx / 20) % publicationAds.length]
+                  : null;
+              const bannerAd =
+                count % 30 === 0 && smallBannerAds.length > 0
+                  ? smallBannerAds[Math.floor(idx / 30) % smallBannerAds.length]
+                  : null;
+              const linkedPubProd = pubAd?.productId ? products.find((x) => x.id === pubAd.productId) : undefined;
+              return (
+                <React.Fragment key={p.id}>
+                  <ProductCard product={p} layout={wallLayout} />
+                  {pubAd && linkedPubProd && (
+                    <ProductCard
+                      product={linkedPubProd}
+                      layout={wallLayout}
+                      sponsoredLabel="Publicación patrocinada"
+                      onSponsoredClick={() => trackAdMetric(pubAd.id, 'clicksCount')}
+                    />
+                  )}
+                  {bannerAd && (
+                    <div className="col-span-full my-1 px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-amber-950 via-zinc-900 to-teal-950 text-white flex items-center justify-between gap-3 border border-amber-500/35">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img
+                          src={safeUrl(bannerAd.imageUrl)}
+                          alt={bannerAd.storeName}
+                          referrerPolicy="no-referrer"
+                          className="w-11 h-11 rounded-lg object-cover border border-white/15 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <span className="text-[10px] font-semibold text-amber-300 uppercase tracking-wider block truncate">
+                            Publicidad · {bannerAd.storeName}
+                          </span>
+                          <p className="text-xs sm:text-sm font-bold truncate">{bannerAd.title}</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAd(bannerAd)}
+                        className="px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {bannerAd.ctaLabel || 'Visitar'}
+                      </button>
+                    </div>
+                  )}
+                </React.Fragment>
+              );
+            })}
           </div>
         )}
       </main>

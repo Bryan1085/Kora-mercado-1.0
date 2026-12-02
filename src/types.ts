@@ -171,11 +171,19 @@ export interface StoreStatus {
   sellerId: string;
   storeName: string;
   storeLogoUrl?: string;
-  mediaType: 'image' | 'text';
+  mediaType: 'video' | 'image' | 'text';
   mediaUrl?: string;
+  posterUrl?: string;
   bgColor?: string;
   caption: string;
   productId?: string;
+  audioUrl?: string;
+  audioTitle?: string;
+  audioVolume?: number;
+  videoVolume?: number;
+  audioStartSec?: number;
+  trimStartSec?: number;
+  trimEndSec?: number;
   viewsCount: number;
   active: boolean;
   expiresAtMs: number;
@@ -211,6 +219,13 @@ export interface CommercialVideo {
   caption?: string;
   videoUrl: string;
   posterUrl: string;
+  audioUrl?: string;
+  audioTitle?: string;
+  audioVolume?: number;
+  videoVolume?: number;
+  audioStartSec?: number;
+  trimStartSec?: number;
+  trimEndSec?: number;
   likesCount: number;
   sharesCount: number;
   viewsCount: number;
@@ -379,7 +394,7 @@ export interface PlatformConfig {
   updatedAt?: unknown;
 }
 
-export type AdPlacement = 'wall' | 'hero' | 'both';
+export type AdPlacement = 'banner' | 'wall' | 'hero' | 'both';
 
 export interface AdPlan {
   id: string;
